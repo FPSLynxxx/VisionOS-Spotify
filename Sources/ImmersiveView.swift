@@ -124,6 +124,31 @@ private struct ImmersiveControls: View {
                 transportButton("forward.fill") { model.nextTrack() }
             }
 
+            HStack(spacing: 12) {
+                Button {
+                    model.toggleMute()
+                } label: {
+                    Image(systemName: model.playback.volume <= 0.01 ? "speaker.slash.fill" : "speaker.fill")
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+
+                Slider(
+                    value: Binding(
+                        get: { model.playback.volume },
+                        set: { model.setVolume(to: $0) }
+                    ),
+                    in: 0...1
+                )
+                .tint(spotifyGreen)
+
+                Image(systemName: "speaker.wave.3.fill")
+                    .font(.caption)
+            }
+            .padding(.horizontal, 8)
+
             HStack(spacing: 10) {
                 Toggle(isOn: $model.immersiveShowsRing) { Label("Ring", systemImage: "circle.dashed") }
                 Toggle(isOn: $model.immersiveShowsStage) { Label("Stage", systemImage: "photo") }
