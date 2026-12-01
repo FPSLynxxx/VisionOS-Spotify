@@ -104,7 +104,7 @@ struct ContentView: View {
                         model.toggleLyricsMode()
                     } label: {
                         Image(systemName: model.isLyricsMode ? "quote.bubble.fill" : "quote.bubble")
-                            .foregroundStyle(model.isLyricsMode ? .green : .primary)
+                            .foregroundStyle(model.isLyricsMode ? Color.green : Color.primary)
                     }
                     .keyboardShortcut("l", modifiers: .command)
                     .help("Ambient Lyrics Mode (⌘L)")
