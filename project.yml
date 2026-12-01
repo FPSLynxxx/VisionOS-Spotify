@@ -11,6 +11,8 @@ targets:
     sources:
       - path: Sources
       - path: Resources/Assets.xcassets
+      - path: Resources/liquid-glass.css
+        buildPhase: resources
     info:
       path: Resources/Info.plist
     settings:

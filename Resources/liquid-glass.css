@@ -1,0 +1,295 @@
+/* ==========================================================================
+   VisionSpotify — Native visionOS Liquid Glass Redesign for open.spotify.com
+   ========================================================================== */
+
+/* 1. Hide web-only clutter, upsells, and legal footers */
+a[href*="/download"],
+a[href*="/premium"],
+button[data-testid="upgrade-button"],
+[data-testid="install-app-button"],
+[data-testid="upsell-banner"],
+[data-testid="download-app-banner"],
+[data-testid="footer-div"],
+[data-testid="global-nav-bar"] a[href*="/download"],
+.Root__top-container [aria-label="Install App"],
+.Root__top-container [aria-label="Explore Premium"],
+#onetrust-consent-sdk {
+    display: none !important;
+}
+
+/* 2. Liquid Glass Design Tokens & Apple SF Pro Typography */
+html[data-vision-glass="true"] {
+    --lg-bg-pane: linear-gradient(
+        145deg,
+        rgba(255, 255, 255, 0.14) 0%,
+        rgba(255, 255, 255, 0.05) 48%,
+        rgba(14, 18, 24, 0.42) 100%
+    );
+    --lg-bg-dock: linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.16) 0%,
+        rgba(255, 255, 255, 0.06) 45%,
+        rgba(10, 14, 20, 0.54) 100%
+    );
+    --lg-bg-card: rgba(255, 255, 255, 0.08);
+    --lg-bg-card-hover: rgba(255, 255, 255, 0.16);
+    --lg-border: 1px solid rgba(255, 255, 255, 0.18);
+    --lg-border-strong: 1px solid rgba(255, 255, 255, 0.28);
+    --lg-shadow:
+        inset 0 1px 0.5px rgba(255, 255, 255, 0.28),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+        0 14px 36px rgba(0, 0, 0, 0.28);
+    --lg-blur: blur(36px) saturate(195%) brightness(1.06);
+
+    /* Override Spotify's internal dark theme tokens to stay translucent */
+    --background-base: transparent !important;
+    --background-highlight: rgba(255, 255, 255, 0.10) !important;
+    --background-press: rgba(255, 255, 255, 0.16) !important;
+    --background-elevated-base: rgba(255, 255, 255, 0.10) !important;
+    --background-elevated-highlight: rgba(255, 255, 255, 0.18) !important;
+    --background-elevated-press: rgba(255, 255, 255, 0.22) !important;
+    --background-tinted-base: rgba(255, 255, 255, 0.08) !important;
+    --background-tinted-highlight: rgba(255, 255, 255, 0.14) !important;
+    --background-tinted-press: rgba(255, 255, 255, 0.20) !important;
+    --essential-subdued: rgba(255, 255, 255, 0.55) !important;
+    --text-base: rgba(255, 255, 255, 0.96) !important;
+    --text-subdued: rgba(255, 255, 255, 0.68) !important;
+    --encore-body-font-stack: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif !important;
+    --encore-title-font-stack: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif !important;
+}
+
+html[data-vision-glass="true"],
+html[data-vision-glass="true"] body,
+html[data-vision-glass="true"] #main,
+html[data-vision-glass="true"] .Root__top-container {
+    background: transparent !important;
+    background-color: transparent !important;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif !important;
+    -webkit-font-smoothing: antialiased !important;
+}
+
+/* Spatial padding & gaps between floating Liquid Glass panes */
+html[data-vision-glass="true"] .Root__top-container {
+    padding: 12px !important;
+    gap: 12px !important;
+}
+
+/* 3. Major Floating Liquid Glass Panes (Sidebar, Main Content, Right Panel) */
+html[data-vision-glass="true"] .Root__main-view,
+html[data-vision-glass="true"] .Root__nav-bar,
+html[data-vision-glass="true"] [data-testid="left-sidebar"],
+html[data-vision-glass="true"] [data-testid="right-sidebar"],
+html[data-vision-glass="true"] .Root__right-sidebar {
+    background: var(--lg-bg-pane) !important;
+    -webkit-backdrop-filter: var(--lg-blur) !important;
+    backdrop-filter: var(--lg-blur) !important;
+    border: var(--lg-border) !important;
+    border-radius: 26px !important;
+    box-shadow: var(--lg-shadow) !important;
+    overflow: hidden !important;
+}
+
+/* Remove opaque inner wrappers inside panes so glass stays uniform */
+html[data-vision-glass="true"] .Root__main-view > div,
+html[data-vision-glass="true"] .Root__main-view main,
+html[data-vision-glass="true"] [data-testid="left-sidebar"] > div,
+html[data-vision-glass="true"] [data-testid="your-library-section"],
+html[data-vision-glass="true"] [data-testid="now-playing-view"] {
+    background-color: transparent !important;
+}
+
+/* Soften Spotify's harsh top hero color gradients so they glow organically on glass */
+html[data-vision-glass="true"] .main-view-container__scroll-node-child,
+html[data-vision-glass="true"] [data-testid="home-page"] > div {
+    background: transparent !important;
+}
+
+/* 4. Top Navigation Bar & Search Pill */
+html[data-vision-glass="true"] [data-testid="global-nav-bar"],
+html[data-vision-glass="true"] header[data-testid="topbar"] {
+    background: transparent !important;
+    backdrop-filter: none !important;
+}
+
+html[data-vision-glass="true"] [data-testid="search-input"],
+html[data-vision-glass="true"] form[role="search"] {
+    background: rgba(255, 255, 255, 0.12) !important;
+    -webkit-backdrop-filter: blur(24px) saturate(180%) !important;
+    backdrop-filter: blur(24px) saturate(180%) !important;
+    border: 1px solid rgba(255, 255, 255, 0.22) !important;
+    border-radius: 9999px !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24) !important;
+    color: #fff !important;
+    transition: background 0.2s ease, border-color 0.2s ease, transform 0.2s ease !important;
+}
+
+html[data-vision-glass="true"] form[role="search"]:focus-within {
+    background: rgba(255, 255, 255, 0.18) !important;
+    border-color: rgba(255, 255, 255, 0.42) !important;
+}
+
+/* Circular glass icon buttons in top bar (Home, Notifications, etc.) */
+html[data-vision-glass="true"] [data-testid="global-nav-bar"] button,
+html[data-vision-glass="true"] [data-testid="home-button"] {
+    background: rgba(255, 255, 255, 0.10) !important;
+    border: 1px solid rgba(255, 255, 255, 0.16) !important;
+    backdrop-filter: blur(20px) !important;
+    -webkit-backdrop-filter: blur(20px) !important;
+    transition: background 0.18s ease, transform 0.18s ease !important;
+}
+
+html[data-vision-glass="true"] [data-testid="global-nav-bar"] button:hover,
+html[data-vision-glass="true"] [data-testid="home-button"]:hover {
+    background: rgba(255, 255, 255, 0.20) !important;
+    transform: scale(1.05) !important;
+}
+
+/* 5. Filter Chips (All / Music / Podcasts / Audiobooks) */
+html[data-vision-glass="true"] button[role="checkbox"],
+html[data-vision-glass="true"] button[role="tab"],
+html[data-vision-glass="true"] [data-testid="chip"] {
+    background: rgba(255, 255, 255, 0.10) !important;
+    border: 1px solid rgba(255, 255, 255, 0.16) !important;
+    border-radius: 9999px !important;
+    backdrop-filter: blur(18px) !important;
+    -webkit-backdrop-filter: blur(18px) !important;
+    color: rgba(255, 255, 255, 0.92) !important;
+    transition: all 0.18s ease !important;
+}
+
+html[data-vision-glass="true"] button[role="checkbox"][aria-checked="true"],
+html[data-vision-glass="true"] button[role="tab"][aria-selected="true"] {
+    background: rgba(255, 255, 255, 0.92) !important;
+    color: #0b0d10 !important;
+    border-color: rgba(255, 255, 255, 0.95) !important;
+    box-shadow: 0 4px 16px rgba(255, 255, 255, 0.22) !important;
+}
+
+/* 6. Home Shortcut Tiles & Playlist / Album Cards (VisionOS Gaze-Hover Lift) */
+html[data-vision-glass="true"] [data-testid="shortcut"],
+html[data-vision-glass="true"] [data-testid="card-click-handler"],
+html[data-vision-glass="true"] [data-testid="herocard-click-handler"],
+html[data-vision-glass="true"] .Card {
+    background: var(--lg-bg-card) !important;
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    border-radius: 18px !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
+    transition: background 0.2s ease, border-color 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease !important;
+}
+
+html[data-vision-glass="true"] [data-testid="shortcut"]:hover,
+html[data-vision-glass="true"] [data-testid="card-click-handler"]:hover,
+html[data-vision-glass="true"] [data-testid="herocard-click-handler"]:hover,
+html[data-vision-glass="true"] .Card:hover {
+    background: var(--lg-bg-card-hover) !important;
+    border-color: rgba(255, 255, 255, 0.28) !important;
+    transform: translateY(-2px) scale(1.015) !important;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.32),
+        0 12px 28px rgba(0, 0, 0, 0.30) !important;
+}
+
+/* Crisp rounded album artwork across cards & lists */
+html[data-vision-glass="true"] [data-testid="card-image"],
+html[data-vision-glass="true"] [data-testid="cover-art-image"] {
+    border-radius: 12px !important;
+}
+
+/* 7. Tracklist Rows — Pinch-Friendly Pill Rows */
+html[data-vision-glass="true"] [data-testid="tracklist-row"] {
+    border-radius: 14px !important;
+    min-height: 58px !important;
+    padding-left: 12px !important;
+    padding-right: 12px !important;
+    border: 1px solid transparent !important;
+    transition: background 0.16s ease, border-color 0.16s ease !important;
+}
+
+html[data-vision-glass="true"] [data-testid="tracklist-row"]:hover {
+    background: rgba(255, 255, 255, 0.11) !important;
+    border-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+/* Sidebar Library Items */
+html[data-vision-glass="true"] [data-testid="left-sidebar"] [role="listitem"] > div,
+html[data-vision-glass="true"] [data-testid="rootlist-item"] {
+    border-radius: 14px !important;
+    transition: background 0.16s ease !important;
+}
+
+html[data-vision-glass="true"] [data-testid="left-sidebar"] [role="listitem"] > div:hover,
+html[data-vision-glass="true"] [data-testid="rootlist-item"]:hover {
+    background: rgba(255, 255, 255, 0.12) !important;
+}
+
+/* 8. Floating Liquid Glass Bottom Now-Playing Dock */
+html[data-vision-glass="true"] .Root__now-playing-bar,
+html[data-vision-glass="true"] footer[data-testid="now-playing-bar"] {
+    background: var(--lg-bg-dock) !important;
+    -webkit-backdrop-filter: blur(42px) saturate(210%) brightness(1.08) !important;
+    backdrop-filter: blur(42px) saturate(210%) brightness(1.08) !important;
+    border: var(--lg-border-strong) !important;
+    border-radius: 24px !important;
+    box-shadow:
+        inset 0 1px 0.5px rgba(255, 255, 255, 0.34),
+        0 16px 40px rgba(0, 0, 0, 0.36) !important;
+    padding: 4px 12px !important;
+}
+
+/* Larger pinch-friendly Play/Pause button in bottom dock */
+html[data-vision-glass="true"] button[data-testid="control-button-playpause"] {
+    transition: transform 0.16s ease, box-shadow 0.16s ease !important;
+}
+
+html[data-vision-glass="true"] button[data-testid="control-button-playpause"]:hover {
+    transform: scale(1.08) !important;
+    box-shadow: 0 0 18px rgba(255, 255, 255, 0.35) !important;
+}
+
+/* 9. Context Menus & Popovers as Liquid Glass */
+html[data-vision-glass="true"] [data-testid="context-menu"],
+html[data-vision-glass="true"] ul[role="menu"],
+html[data-vision-glass="true"] [role="dialog"] {
+    background: rgba(22, 26, 34, 0.72) !important;
+    -webkit-backdrop-filter: blur(36px) saturate(190%) !important;
+    backdrop-filter: blur(36px) saturate(190%) !important;
+    border: 1px solid rgba(255, 255, 255, 0.22) !important;
+    border-radius: 20px !important;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.26),
+        0 20px 50px rgba(0, 0, 0, 0.45) !important;
+}
+
+/* 10. Sleek Translucent visionOS Scrollbars */
+html[data-vision-glass="true"] ::-webkit-scrollbar {
+    width: 6px !important;
+    height: 6px !important;
+}
+
+html[data-vision-glass="true"] ::-webkit-scrollbar-track {
+    background: transparent !important;
+}
+
+html[data-vision-glass="true"] ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.24) !important;
+    border-radius: 9999px !important;
+}
+
+html[data-vision-glass="true"] ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.44) !important;
+}
+
+/* 11. Ambient Lyrics Mode: Full-bleed floating lyrics on Liquid Glass */
+html[data-vision-lyrics="true"] [data-testid="left-sidebar"],
+html[data-vision-lyrics="true"] [data-testid="right-sidebar"],
+html[data-vision-lyrics="true"] .Root__right-sidebar,
+html[data-vision-lyrics="true"] [data-testid="global-nav-bar"],
+html[data-vision-lyrics="true"] .Root__nav-bar,
+html[data-vision-lyrics="true"] .Root__top-bar {
+    display: none !important;
+}
+
+html[data-vision-lyrics="true"] .Root__top-container {
+    grid-template-columns: 1fr !important;
+    padding: 12px !important;
+}

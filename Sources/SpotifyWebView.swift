@@ -278,73 +278,51 @@ final class SpotifyWebViewModel: ObservableObject {
 struct SpotifyWebView: UIViewRepresentable {
     @ObservedObject var model: SpotifyWebViewModel
 
-    // Liquid Glass CSS + banner hiding + Ambient Lyrics layout.
-    private static let injectedCSSScriptSource = """
-    (function() {
-        if (document.getElementById('vision-spotify-style')) return;
-        const style = document.createElement('style');
-        style.id = 'vision-spotify-style';
-        style.textContent = `
-            /* Hide Install App & Premium upsell prompts */
-            a[href*="/download"],
-            a[href*="/premium"],
-            button[data-testid="upgrade-button"],
-            [data-testid="install-app-button"],
-            [data-testid="upsell-banner"],
-            [data-testid="download-app-banner"],
-            .Root__top-container [aria-label="Install App"],
-            .Root__top-container [aria-label="Explore Premium"] {
-                display: none !important;
+    private static func makeLiquidGlassInjectorScript(glassEnabled: Bool, lyricsEnabled: Bool) -> String {
+        let css: String
+        if let url = Bundle.main.url(forResource: "liquid-glass", withExtension: "css"),
+           let loaded = try? String(contentsOf: url, encoding: .utf8) {
+            css = loaded
+        } else {
+            css = ""
+        }
+
+        let encodedCSS: String
+        if let data = try? JSONEncoder().encode(css),
+           let json = String(data: data, encoding: .utf8) {
+            encodedCSS = json
+        } else {
+            encodedCSS = "\"\""
+        }
+
+        return """
+        (function() {
+            const cssText = \(encodedCSS);
+            if (\(glassEnabled ? "true" : "false")) {
+                document.documentElement.setAttribute('data-vision-glass', 'true');
+            }
+            if (\(lyricsEnabled ? "true" : "false")) {
+                document.documentElement.setAttribute('data-vision-lyrics', 'true');
             }
 
-            /* Liquid Glass CSS Theme for visionOS */
-            html[data-vision-glass="true"],
-            html[data-vision-glass="true"] body,
-            html[data-vision-glass="true"] #main,
-            html[data-vision-glass="true"] .Root__top-container {
-                background: transparent !important;
-                background-color: transparent !important;
+            function ensureStyle() {
+                if (!cssText) return;
+                let style = document.getElementById('vision-spotify-style');
+                if (!style) {
+                    style = document.createElement('style');
+                    style.id = 'vision-spotify-style';
+                    style.textContent = cssText;
+                    (document.head || document.documentElement).appendChild(style);
+                }
             }
 
-            html[data-vision-glass="true"] .Root__main-view,
-            html[data-vision-glass="true"] .Root__nav-bar,
-            html[data-vision-glass="true"] [data-testid="left-sidebar"],
-            html[data-vision-glass="true"] [data-testid="right-sidebar"] {
-                background: linear-gradient(135deg, rgba(255, 255, 255, 0.11), rgba(14, 18, 22, 0.48)) !important;
-                -webkit-backdrop-filter: blur(28px) saturate(180%) !important;
-                backdrop-filter: blur(28px) saturate(180%) !important;
-                border: 1px solid rgba(255, 255, 255, 0.14) !important;
-                box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 8px 32px rgba(0, 0, 0, 0.25) !important;
-                border-radius: 18px !important;
-            }
-
-            html[data-vision-glass="true"] .Root__now-playing-bar,
-            html[data-vision-glass="true"] footer[data-testid="now-playing-bar"] {
-                background: linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(10, 12, 16, 0.62)) !important;
-                -webkit-backdrop-filter: blur(34px) saturate(190%) !important;
-                backdrop-filter: blur(34px) saturate(190%) !important;
-                border: 1px solid rgba(255, 255, 255, 0.16) !important;
-                box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 12px 36px rgba(0, 0, 0, 0.32) !important;
-                border-radius: 20px !important;
-            }
-
-            /* Ambient Lyrics mode: hide sidebars & top bar so lyrics fill the spatial window */
-            html[data-vision-lyrics="true"] [data-testid="left-sidebar"],
-            html[data-vision-lyrics="true"] [data-testid="right-sidebar"],
-            html[data-vision-lyrics="true"] [data-testid="global-nav-bar"],
-            html[data-vision-lyrics="true"] .Root__nav-bar,
-            html[data-vision-lyrics="true"] .Root__top-bar {
-                display: none !important;
-            }
-
-            html[data-vision-lyrics="true"] .Root__top-container {
-                grid-template-columns: 1fr !important;
-                padding: 0 !important;
-            }
-        `;
-        (document.head || document.documentElement).appendChild(style);
-    })();
-    """
+            ensureStyle();
+            document.addEventListener('DOMContentLoaded', ensureStyle);
+            const observer = new MutationObserver(ensureStyle);
+            observer.observe(document.documentElement, { childList: true });
+        })();
+        """
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(model: model)
@@ -358,8 +336,11 @@ struct SpotifyWebView: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
 
         let userScript = WKUserScript(
-            source: Self.injectedCSSScriptSource,
-            injectionTime: .atDocumentEnd,
+            source: Self.makeLiquidGlassInjectorScript(
+                glassEnabled: model.isGlassMode,
+                lyricsEnabled: model.isLyricsMode
+            ),
+            injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         )
         config.userContentController.addUserScript(userScript)
