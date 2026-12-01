@@ -332,7 +332,7 @@ final class ImmersiveScene {
             materials: [UnlitMaterial(color: UIColor(white: 0.15, alpha: 1))]
         )
         var indicatorMaterial = UnlitMaterial(color: UIColor(red: 0.114, green: 0.725, blue: 0.329, alpha: 1))
-        indicatorMaterial.blending = .transparent(opacity: 1)
+        indicatorMaterial.blending = .transparent(opacity: 1.0)
         ringIndicator = ModelEntity(
             mesh: .generatePlane(width: Self.cardSize + 0.05, height: Self.cardSize + 0.05, cornerRadius: 0.04),
             materials: [indicatorMaterial]
