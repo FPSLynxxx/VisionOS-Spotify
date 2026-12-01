@@ -1,7 +1,9 @@
 import SwiftUI
 
 struct ContentView: View {
-    @StateObject private var model = SpotifyWebViewModel()
+    @ObservedObject var model: SpotifyWebViewModel
+    @Environment(\.openImmersiveSpace) private var openImmersiveSpace
+    @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
     @State private var showClearSessionAlert = false
     @State private var showVolumePopover = false
 
@@ -82,6 +84,15 @@ struct ContentView: View {
                     model.toggleCoverflow()
                 }
                 .keyboardShortcut("4", modifiers: .command)
+
+                railIconButton(
+                    icon: "visionpro",
+                    isSelected: model.isImmersiveOpen,
+                    help: model.isImmersiveOpen ? "Exit Immersive (⌘I)" : "Immersive (⌘I)"
+                ) {
+                    model.toggleImmersive(open: openImmersiveSpace, dismiss: dismissImmersiveSpace)
+                }
+                .keyboardShortcut("i", modifiers: .command)
 
                 railIconButton(
                     icon: "pip.enter",

@@ -27,6 +27,9 @@ final class SpotifyWebViewModel: ObservableObject {
         static let glassMode = "VisionSpotify.glassMode"
         static let frameless = "VisionSpotify.frameless"
         static let coverflowLibrary = "VisionSpotify.coverflowLibrary"
+        static let immersiveRing = "VisionSpotify.immersive.ring"
+        static let immersiveStage = "VisionSpotify.immersive.stage"
+        static let immersiveVisualizer = "VisionSpotify.immersive.visualizer"
     }
 
     // Desktop macOS Safari User-Agent so Spotify serves the full web player instead of mobile prompts.
@@ -66,6 +69,32 @@ final class SpotifyWebViewModel: ObservableObject {
     var detailTracks: [SpotifyTrack] {
         guard let detail = libraryDetail, playback.pagePath == detail.href else { return [] }
         return playback.tracks
+    }
+
+    // MARK: Immersive space
+
+    static let immersiveSpaceID = "spotify-immersive"
+
+    /// Set by ImmersiveView on appear/disappear, so it is right however the space was closed.
+    @Published var isImmersiveOpen = false
+    @Published var immersiveShowsRing = UserDefaults.standard.object(forKey: DefaultsKey.immersiveRing) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(immersiveShowsRing, forKey: DefaultsKey.immersiveRing) }
+    }
+    @Published var immersiveShowsStage = UserDefaults.standard.object(forKey: DefaultsKey.immersiveStage) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(immersiveShowsStage, forKey: DefaultsKey.immersiveStage) }
+    }
+    @Published var immersiveShowsVisualizer = UserDefaults.standard.object(forKey: DefaultsKey.immersiveVisualizer) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(immersiveShowsVisualizer, forKey: DefaultsKey.immersiveVisualizer) }
+    }
+
+    func toggleImmersive(open: OpenImmersiveSpaceAction, dismiss: DismissImmersiveSpaceAction) {
+        Task {
+            if isImmersiveOpen {
+                await dismiss()
+            } else {
+                _ = await open(id: Self.immersiveSpaceID)
+            }
+        }
     }
     @Published var artworkImage: UIImage?
     @Published var nowPlaying: String?

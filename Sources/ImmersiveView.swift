@@ -1,0 +1,322 @@
+import RealityKit
+import SwiftUI
+import UIKit
+
+/// Progressive immersive space: a 3D Coverflow ring of mixes/recents around you, a Now Playing
+/// stage with giant artwork, and the Particula particle sphere, each toggleable from the panel.
+struct ImmersiveView: View {
+    @ObservedObject var model: SpotifyWebViewModel
+    @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
+
+    @State private var scene = ImmersiveScene()
+    @State private var updateSubscription: EventSubscription?
+    @State private var ringDragStart: Float?
+
+    private static let ringItemLimit = 24
+
+    var body: some View {
+        RealityView { content, attachments in
+            content.add(scene.root)
+            if let panel = attachments.entity(for: "controls") {
+                panel.position = [0, 1.0, -1.35]
+                scene.root.addChild(panel)
+            }
+            updateSubscription = content.subscribe(to: SceneEvents.Update.self) { event in
+                MainActor.assumeIsolated {
+                    scene.tick(deltaTime: Float(event.deltaTime), isPlaying: model.isPlaying)
+                }
+            }
+        } update: { _, _ in
+            scene.setVisible(ring: model.immersiveShowsRing, stage: model.immersiveShowsStage, visualizer: model.immersiveShowsVisualizer)
+        } attachments: {
+            Attachment(id: "controls") {
+                ImmersiveControls(model: model) {
+                    Task { await dismissImmersiveSpace() }
+                }
+            }
+        }
+        .gesture(
+            SpatialTapGesture()
+                .targetedToAnyEntity()
+                .onEnded { value in
+                    if let item = scene.ringItem(for: value.entity) {
+                        model.play(item)
+                    }
+                }
+        )
+        .gesture(
+            DragGesture()
+                .targetedToAnyEntity()
+                .onChanged { value in
+                    guard scene.isRingEntity(value.entity) else { return }
+                    let start = ringDragStart ?? scene.ringAngle
+                    ringDragStart = start
+                    // ~1 card per 15 cm of hand travel.
+                    scene.ringAngle = start + Float(value.translation3D.x) * 0.0035
+                }
+                .onEnded { _ in
+                    ringDragStart = nil
+                }
+        )
+        .onAppear {
+            model.isImmersiveOpen = true
+            scene.updateRing(items: Array(model.cachedCoverflowItems.prefix(Self.ringItemLimit)))
+            scene.updateArtwork(model.artworkImage)
+        }
+        .onDisappear {
+            model.isImmersiveOpen = false
+            updateSubscription?.cancel()
+            updateSubscription = nil
+        }
+        .onChange(of: model.cachedCoverflowItems) { _, items in
+            scene.updateRing(items: Array(items.prefix(Self.ringItemLimit)))
+        }
+        .onChange(of: model.artworkImage) { _, image in
+            scene.updateArtwork(image)
+        }
+    }
+}
+
+/// Floating panel under the stage: now playing, transport, feature toggles, exit.
+private struct ImmersiveControls: View {
+    @ObservedObject var model: SpotifyWebViewModel
+    let onClose: () -> Void
+
+    private let spotifyGreen = Color(red: 0.114, green: 0.725, blue: 0.329)
+
+    var body: some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 4) {
+                Text(model.playback.title.isEmpty ? "Not Playing" : model.playback.title)
+                    .font(.title2.weight(.bold))
+                    .lineLimit(1)
+                Text(model.playback.artist)
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            HStack(spacing: 18) {
+                transportButton("backward.fill") { model.previousTrack() }
+                transportButton(model.isPlaying ? "pause.fill" : "play.fill", prominent: true) { model.togglePlayPause() }
+                transportButton("forward.fill") { model.nextTrack() }
+            }
+
+            HStack(spacing: 10) {
+                Toggle(isOn: $model.immersiveShowsRing) { Label("Ring", systemImage: "circle.dashed") }
+                Toggle(isOn: $model.immersiveShowsStage) { Label("Stage", systemImage: "photo") }
+                Toggle(isOn: $model.immersiveShowsVisualizer) { Label("Particles", systemImage: "sparkles") }
+            }
+            .toggleStyle(.button)
+            .tint(spotifyGreen)
+
+            Button(role: .cancel, action: onClose) {
+                Label("Exit Immersive", systemImage: "xmark")
+            }
+        }
+        .padding(28)
+        .frame(width: 520)
+        .glassBackgroundEffect()
+    }
+
+    private func transportButton(_ systemImage: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: prominent ? 26 : 20, weight: .bold))
+                .foregroundStyle(prominent ? Color.black : Color.white)
+                .frame(width: prominent ? 64 : 52, height: prominent ? 64 : 52)
+                .background(Circle().fill(prominent ? Color.white : Color.white.opacity(0.14)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.lift)
+    }
+}
+
+/// RealityKit content of the immersive space. Coordinates are in the space's origin (floor,
+/// at the user's feet when the space opens): -Z is forward, +Y is up.
+@MainActor
+final class ImmersiveScene {
+    let root = Entity()
+
+    private let ringRoot = Entity()
+    private let stage = Entity()
+    private let visualizerAnchor = Entity()
+    private let sky: ModelEntity
+    private var visualizer: ParticleVisualizer?
+    private var cardsByHref: [String: ModelEntity] = [:]
+    private var itemsByHref: [String: CoverflowItem] = [:]
+    private var textureCache: [String: TextureResource] = [:]
+    private var artworkPlane: ModelEntity
+    private var displayedRingAngle: Float = 0
+
+    /// Target rotation of the ring (radians); the displayed rotation eases toward it.
+    var ringAngle: Float = 0
+
+    private static let ringRadius: Float = 1.9
+    private static let ringHeight: Float = 0.85
+    private static let cardSize: Float = 0.42
+
+    init() {
+        // Inverted sphere: the dark, artwork-tinted environment the Digital Crown dials in.
+        var skyMaterial = UnlitMaterial(color: UIColor(white: 0.04, alpha: 1))
+        skyMaterial.faceCulling = .front
+        sky = ModelEntity(mesh: .generateSphere(radius: 40), materials: [skyMaterial])
+        artworkPlane = ModelEntity(
+            mesh: .generatePlane(width: 1.3, height: 1.3, cornerRadius: 0.06),
+            materials: [UnlitMaterial(color: UIColor(white: 0.15, alpha: 1))]
+        )
+        root.addChild(sky)
+
+        ringRoot.position = [0, Self.ringHeight, 0]
+        root.addChild(ringRoot)
+
+        stage.position = [0, 1.75, -2.8]
+        stage.addChild(artworkPlane)
+        root.addChild(stage)
+
+        visualizerAnchor.position = [0, 1.45, -1.9]
+        visualizerAnchor.scale = SIMD3(repeating: 0.42)
+        root.addChild(visualizerAnchor)
+        if let viz = try? ParticleVisualizer() {
+            visualizer = viz
+            visualizerAnchor.addChild(viz.root)
+        }
+    }
+
+    func setVisible(ring: Bool, stage showStage: Bool, visualizer showVisualizer: Bool) {
+        ringRoot.isEnabled = ring
+        stage.isEnabled = showStage
+        visualizerAnchor.isEnabled = showVisualizer
+    }
+
+    func tick(deltaTime: Float, isPlaying: Bool) {
+        if visualizerAnchor.isEnabled {
+            visualizer?.update(deltaTime: deltaTime, isPlaying: isPlaying)
+        }
+        // Ease the ring toward the dragged angle so it glides instead of snapping.
+        displayedRingAngle += (ringAngle - displayedRingAngle) * min(1, deltaTime * 10)
+        ringRoot.orientation = simd_quatf(angle: displayedRingAngle, axis: [0, 1, 0])
+    }
+
+    // MARK: Ring
+
+    func isRingEntity(_ entity: Entity) -> Bool {
+        entity.parent === ringRoot
+    }
+
+    func ringItem(for entity: Entity) -> CoverflowItem? {
+        guard isRingEntity(entity) else { return nil }
+        return itemsByHref[entity.name]
+    }
+
+    func updateRing(items: [CoverflowItem]) {
+        let hrefs = items.map(\.href)
+        guard hrefs != ringRoot.children.map(\.name) else { return }
+
+        for child in Array(ringRoot.children) { child.removeFromParent() }
+        itemsByHref = Dictionary(items.map { ($0.href, $0) }, uniquingKeysWith: { first, _ in first })
+        let count = max(items.count, 1)
+        for (index, item) in items.enumerated() {
+            let card = cardsByHref[item.href] ?? makeCard(for: item)
+            cardsByHref[item.href] = card
+            let angle = Float(index) / Float(count) * 2 * .pi
+            card.position = [sin(angle) * Self.ringRadius, 0, -cos(angle) * Self.ringRadius]
+            // Face the centre, tilted back (top away from the user) since the ring sits below eye level.
+            card.orientation = simd_quatf(angle: -angle, axis: [0, 1, 0]) * simd_quatf(angle: -0.25, axis: [1, 0, 0])
+            ringRoot.addChild(card)
+        }
+    }
+
+    private func makeCard(for item: CoverflowItem) -> ModelEntity {
+        let card = ModelEntity(
+            mesh: .generatePlane(width: Self.cardSize, height: Self.cardSize, cornerRadius: 0.025),
+            materials: [UnlitMaterial(color: UIColor(white: 0.2, alpha: 1))]
+        )
+        card.name = item.href
+        card.components.set(InputTargetComponent())
+        card.components.set(CollisionComponent(shapes: [.generateBox(width: Self.cardSize, height: Self.cardSize, depth: 0.01)]))
+        card.components.set(HoverEffectComponent())
+        Task { await applyTexture(urlString: item.artworkURL, to: card) }
+        return card
+    }
+
+    private func applyTexture(urlString: String, to entity: ModelEntity) async {
+        if let cached = textureCache[urlString] {
+            entity.model?.materials = [Self.texturedMaterial(cached)]
+            return
+        }
+        guard let url = URL(string: urlString),
+              let data = try? await URLSession.shared.data(from: url).0,
+              let cgImage = UIImage(data: data)?.cgImage,
+              let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color)) else { return }
+        textureCache[urlString] = texture
+        entity.model?.materials = [Self.texturedMaterial(texture)]
+    }
+
+    // MARK: Now Playing artwork, sky tint, particle colours
+
+    func updateArtwork(_ image: UIImage?) {
+        guard let image, let cgImage = image.cgImage else { return }
+        let (average, vivid) = Self.dominantColors(of: cgImage)
+        visualizer?.setColors(inner: average, outer: vivid)
+
+        var skyMaterial = UnlitMaterial(color: Self.darkened(average, by: 0.18))
+        skyMaterial.faceCulling = .front
+        sky.model?.materials = [skyMaterial]
+
+        Task {
+            guard let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color)) else { return }
+            artworkPlane.model?.materials = [Self.texturedMaterial(texture)]
+        }
+    }
+
+    private static func texturedMaterial(_ texture: TextureResource) -> UnlitMaterial {
+        var material = UnlitMaterial()
+        material.color = .init(tint: .white, texture: .init(texture))
+        return material
+    }
+
+    /// Average colour and the most saturated colour of a 6×6 downsample of the artwork.
+    private static func dominantColors(of cgImage: CGImage) -> (UIColor, UIColor) {
+        let side = 6
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        let fallback = UIColor(red: 0.3, green: 0.5, blue: 1, alpha: 1)
+        guard drawn else { return (fallback, fallback) }
+
+        var sum = SIMD3<Double>(repeating: 0)
+        var best = SIMD3<Double>(0.3, 0.5, 1)
+        var bestSaturation = -1.0
+        for i in 0..<(side * side) {
+            let rgb = SIMD3<Double>(Double(pixels[i * 4]), Double(pixels[i * 4 + 1]), Double(pixels[i * 4 + 2])) / 255
+            sum += rgb
+            let maxC = max(rgb.x, rgb.y, rgb.z), minC = min(rgb.x, rgb.y, rgb.z)
+            let saturation = maxC == 0 ? 0 : (maxC - minC) / maxC
+            let score = saturation * maxC
+            if score > bestSaturation {
+                bestSaturation = score
+                best = rgb
+            }
+        }
+        let average = sum / Double(side * side)
+        return (
+            UIColor(red: average.x, green: average.y, blue: average.z, alpha: 1),
+            UIColor(red: best.x, green: best.y, blue: best.z, alpha: 1)
+        )
+    }
+
+    private static func darkened(_ color: UIColor, by factor: CGFloat) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return UIColor(red: r * factor, green: g * factor, blue: b * factor, alpha: 1)
+    }
+}

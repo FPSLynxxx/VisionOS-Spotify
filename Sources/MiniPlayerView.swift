@@ -2,6 +2,8 @@ import SwiftUI
 
 struct MiniPlayerView: View {
     @ObservedObject var model: SpotifyWebViewModel
+    @Environment(\.openImmersiveSpace) private var openImmersiveSpace
+    @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
 
     @State private var draggingVolume: Double?
     private let spotifyGreen = Color(red: 0.114, green: 0.725, blue: 0.329)
@@ -351,6 +353,24 @@ struct MiniPlayerView: View {
                 .hoverEffect(.highlight)
                 .disabled(!model.playback.hasLyrics)
                 .help(model.playback.hasLyrics ? "Karaoke Lyrics Mode" : "Lyrics unavailable for this song")
+
+                Button {
+                    model.toggleImmersive(open: openImmersiveSpace, dismiss: dismissImmersiveSpace)
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "visionpro")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(model.isImmersiveOpen ? spotifyGreen : Color.white.opacity(0.86))
+                        Circle()
+                            .fill(model.isImmersiveOpen ? spotifyGreen : Color.clear)
+                            .frame(width: 4, height: 4)
+                    }
+                    .frame(width: 50, height: 50)
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .help(model.isImmersiveOpen ? "Exit Immersive" : "Immersive")
             }
 
             // Timestamps + Generous 28pt-tall Interactive Scrub Bar

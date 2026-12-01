@@ -3,16 +3,25 @@ import SwiftUI
 
 @main
 struct VisionSpotifyApp: App {
+    /// Shared by the window and the immersive space so both drive the same Spotify page.
+    @StateObject private var model = SpotifyWebViewModel()
+    @State private var immersionStyle: any ImmersionStyle = .progressive
+
     init() {
         configureAudioSession()
     }
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(model: model)
         }
         .windowStyle(.plain)
         .defaultSize(width: 1280, height: 800)
+
+        ImmersiveSpace(id: SpotifyWebViewModel.immersiveSpaceID) {
+            ImmersiveView(model: model)
+        }
+        .immersionStyle(selection: $immersionStyle, in: .progressive)
     }
 
     private func configureAudioSession() {
