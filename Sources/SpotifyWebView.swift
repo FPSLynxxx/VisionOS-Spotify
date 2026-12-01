@@ -8,7 +8,7 @@ final class SpotifyWebViewModel: ObservableObject {
     static let homeURL = URL(string: "https://open.spotify.com")!
     static let lyricsURL = URL(string: "https://open.spotify.com/lyrics")!
     static let fullWindowSize = CGSize(width: 1280, height: 800)
-    static let compactWindowSize = CGSize(width: 560, height: 260)
+    static let miniPlayerWindowSize = CGSize(width: 520, height: 620)
 
     private enum DefaultsKey {
         static let lastURL = "VisionSpotify.lastURL"
@@ -23,9 +23,10 @@ final class SpotifyWebViewModel: ObservableObject {
     @Published var canGoBack = false
     @Published var canGoForward = false
     @Published var isLoading = false
-    @Published var isCompact = false
+    @Published var isMiniPlayer = false
     @Published var isLyricsMode = false
-    @Published var isPlaying = false
+    @Published var playback = SpotifyPlaybackState()
+    @Published var artworkImage: UIImage?
     @Published var nowPlaying: String?
 
     @Published var pageZoom: Double {
@@ -55,12 +56,22 @@ final class SpotifyWebViewModel: ObservableObject {
             self.isGlassMode = UserDefaults.standard.bool(forKey: DefaultsKey.glassMode)
         }
 
-        mediaBridge.onPlaybackStateChange = { [weak self] playing, label in
-            self?.isPlaying = playing
-            if let label, !label.isEmpty {
-                self?.nowPlaying = label
+        mediaBridge.onStateUpdate = { [weak self] state, image in
+            guard let self else { return }
+            self.playback = state
+            if let image {
+                self.artworkImage = image
+            } else if state.artworkURL.isEmpty {
+                self.artworkImage = nil
+            }
+            if let label = state.formattedLabel {
+                self.nowPlaying = label
             }
         }
+    }
+
+    var isPlaying: Bool {
+        playback.isPlaying
     }
 
     var initialURL: URL {
@@ -74,7 +85,6 @@ final class SpotifyWebViewModel: ObservableObject {
 
     func rememberURL(_ url: URL?) {
         guard let url, url.host == "open.spotify.com" else { return }
-        // Do not persist transient lyrics route as the cold-launch landing page.
         if url.path == "/lyrics" { return }
         UserDefaults.standard.set(url.absoluteString, forKey: DefaultsKey.lastURL)
     }
@@ -120,6 +130,23 @@ final class SpotifyWebViewModel: ObservableObject {
         mediaBridge.nextTrack()
     }
 
+    func toggleShuffle() {
+        mediaBridge.toggleShuffle()
+    }
+
+    func toggleRepeat() {
+        mediaBridge.toggleRepeat()
+    }
+
+    func toggleLike() {
+        mediaBridge.toggleLike()
+    }
+
+    func seek(to fraction: Double) {
+        playback.progress = max(0.0, min(1.0, fraction))
+        mediaBridge.seek(to: fraction)
+    }
+
     // MARK: - Zoom Controls
 
     func zoomIn() {
@@ -138,25 +165,27 @@ final class SpotifyWebViewModel: ObservableObject {
         "\(Int((pageZoom * 100).rounded()))%"
     }
 
-    // MARK: - Spatial Modes (Compact, Ambient Lyrics, Vision Glass)
+    // MARK: - Spatial Modes (Liquid Glass Mini Player, Ambient Lyrics, Liquid Glass CSS)
 
     func toggleGlassMode() {
         isGlassMode.toggle()
     }
 
-    func toggleCompactMode() {
-        if !isCompact && isLyricsMode {
+    func toggleMiniPlayer() {
+        if !isMiniPlayer && isLyricsMode {
             isLyricsMode = false
         }
-        isCompact.toggle()
-        applyWindowGeometry(compact: isCompact)
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            isMiniPlayer.toggle()
+        }
+        applyWindowGeometry(miniPlayer: isMiniPlayer)
         applyVisualModes()
     }
 
     func toggleLyricsMode() {
-        if !isLyricsMode && isCompact {
-            isCompact = false
-            applyWindowGeometry(compact: false)
+        if !isLyricsMode && isMiniPlayer {
+            isMiniPlayer = false
+            applyWindowGeometry(miniPlayer: false)
         }
         isLyricsMode.toggle()
         applyVisualModes()
@@ -164,7 +193,6 @@ final class SpotifyWebViewModel: ObservableObject {
         if isLyricsMode {
             if webView?.url?.path != "/lyrics" {
                 mediaBridge.clickLyricsButton()
-                // Fallback if Spotify's lyrics button isn't mounted yet.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                     guard let self, self.isLyricsMode, self.webView?.url?.path != "/lyrics" else { return }
                     self.webView?.load(URLRequest(url: Self.lyricsURL))
@@ -179,8 +207,8 @@ final class SpotifyWebViewModel: ObservableObject {
         }
     }
 
-    func applyWindowGeometry(compact: Bool) {
-        let targetSize = compact ? Self.compactWindowSize : Self.fullWindowSize
+    func applyWindowGeometry(miniPlayer: Bool) {
+        let targetSize = miniPlayer ? Self.miniPlayerWindowSize : Self.fullWindowSize
         if let windowScene = webView?.window?.windowScene {
             let preferences = UIWindowScene.GeometryPreferences.Vision(size: targetSize)
             windowScene.requestGeometryUpdate(preferences) { error in
@@ -196,7 +224,6 @@ final class SpotifyWebViewModel: ObservableObject {
                 : "document.documentElement.removeAttribute('\(attr)');"
         }
         let js = """
-        \(setAttr("data-vision-compact", isCompact))
         \(setAttr("data-vision-lyrics", isLyricsMode))
         \(setAttr("data-vision-glass", isGlassMode))
         """
@@ -212,8 +239,13 @@ final class SpotifyWebViewModel: ObservableObject {
         store.removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
             Task { @MainActor in
                 self?.nowPlaying = nil
-                self?.isPlaying = false
+                self?.artworkImage = nil
+                self?.playback = SpotifyPlaybackState()
                 self?.isLyricsMode = false
+                if self?.isMiniPlayer == true {
+                    self?.isMiniPlayer = false
+                    self?.applyWindowGeometry(miniPlayer: false)
+                }
                 self?.mediaBridge.clear()
                 self?.goHome()
             }
@@ -237,7 +269,7 @@ final class SpotifyWebViewModel: ObservableObject {
 struct SpotifyWebView: UIViewRepresentable {
     @ObservedObject var model: SpotifyWebViewModel
 
-    // Hides "Install App" / upsell banners and styles Vision Glass, Compact, and Ambient Lyrics modes.
+    // Liquid Glass CSS + banner hiding + Ambient Lyrics layout.
     private static let injectedCSSScriptSource = """
     (function() {
         if (document.getElementById('vision-spotify-style')) return;
@@ -256,7 +288,7 @@ struct SpotifyWebView: UIViewRepresentable {
                 display: none !important;
             }
 
-            /* Translucent Vision Glass mode */
+            /* Liquid Glass CSS Theme for visionOS */
             html[data-vision-glass="true"],
             html[data-vision-glass="true"] body,
             html[data-vision-glass="true"] #main,
@@ -269,36 +301,22 @@ struct SpotifyWebView: UIViewRepresentable {
             html[data-vision-glass="true"] .Root__nav-bar,
             html[data-vision-glass="true"] [data-testid="left-sidebar"],
             html[data-vision-glass="true"] [data-testid="right-sidebar"] {
-                background-color: rgba(14, 16, 18, 0.52) !important;
+                background: linear-gradient(135deg, rgba(255, 255, 255, 0.11), rgba(14, 18, 22, 0.48)) !important;
+                -webkit-backdrop-filter: blur(28px) saturate(180%) !important;
+                backdrop-filter: blur(28px) saturate(180%) !important;
+                border: 1px solid rgba(255, 255, 255, 0.14) !important;
+                box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 8px 32px rgba(0, 0, 0, 0.25) !important;
+                border-radius: 18px !important;
             }
 
             html[data-vision-glass="true"] .Root__now-playing-bar,
             html[data-vision-glass="true"] footer[data-testid="now-playing-bar"] {
-                background-color: rgba(10, 12, 14, 0.68) !important;
-            }
-
-            /* Compact mini-player layout */
-            html[data-vision-compact="true"] [data-testid="left-sidebar"],
-            html[data-vision-compact="true"] [data-testid="global-nav-bar"],
-            html[data-vision-compact="true"] [data-testid="right-sidebar"],
-            html[data-vision-compact="true"] .Root__nav-bar,
-            html[data-vision-compact="true"] .Root__top-bar,
-            html[data-vision-compact="true"] .Root__main-view {
-                display: none !important;
-            }
-
-            html[data-vision-compact="true"] .Root__now-playing-bar,
-            html[data-vision-compact="true"] footer[data-testid="now-playing-bar"] {
-                position: fixed !important;
-                inset: 0 !important;
-                width: 100vw !important;
-                height: 100vh !important;
-                display: flex !important;
-                align-items: center !important;
-                justify-content: center !important;
-                padding: 16px !important;
-                box-sizing: border-box !important;
-                z-index: 9999 !important;
+                background: linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(10, 12, 16, 0.62)) !important;
+                -webkit-backdrop-filter: blur(34px) saturate(190%) !important;
+                backdrop-filter: blur(34px) saturate(190%) !important;
+                border: 1px solid rgba(255, 255, 255, 0.16) !important;
+                box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 12px 36px rgba(0, 0, 0, 0.32) !important;
+                border-radius: 20px !important;
             }
 
             /* Ambient Lyrics mode: hide sidebars & top bar so lyrics fill the spatial window */

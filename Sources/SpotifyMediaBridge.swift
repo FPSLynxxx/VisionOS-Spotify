@@ -2,6 +2,28 @@ import MediaPlayer
 import UIKit
 import WebKit
 
+struct SpotifyPlaybackState: Equatable {
+    var title: String = ""
+    var artist: String = ""
+    var album: String = ""
+    var contextName: String = ""
+    var artworkURL: String = ""
+    var isPlaying: Bool = false
+    var isShuffled: Bool = false
+    var repeatMode: String = "off" // "off" | "context" | "track"
+    var isLiked: Bool = false
+    var positionText: String = "0:00"
+    var durationText: String = "0:00"
+    var progress: Double = 0.0
+
+    var formattedLabel: String? {
+        if !title.isEmpty && !artist.isEmpty {
+            return "\(title) • \(artist)"
+        }
+        return title.isEmpty ? nil : title
+    }
+}
+
 @MainActor
 final class SpotifyMediaBridge {
     static let messageHandlerName = "spotifyNowPlaying"
@@ -9,10 +31,11 @@ final class SpotifyMediaBridge {
     private weak var webView: WKWebView?
     private var lastArtworkURL: String?
     private var cachedArtwork: MPMediaItemArtwork?
+    private var cachedArtworkImage: UIImage?
     private var artworkTask: Task<Void, Never>?
     private var commandsRegistered = false
 
-    var onPlaybackStateChange: ((Bool, String?) -> Void)?
+    var onStateUpdate: ((SpotifyPlaybackState, UIImage?) -> Void)?
 
     func attach(to webView: WKWebView) {
         self.webView = webView
@@ -23,9 +46,12 @@ final class SpotifyMediaBridge {
         artworkTask?.cancel()
         lastArtworkURL = nil
         cachedArtwork = nil
+        cachedArtworkImage = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        onPlaybackStateChange?(false, nil)
+        onStateUpdate?(SpotifyPlaybackState(), nil)
     }
+
+    // MARK: - Playback Actions
 
     func togglePlayPause() {
         triggerPlayPause(desiredPlaying: nil)
@@ -39,26 +65,85 @@ final class SpotifyMediaBridge {
         clickSpotifyButton(testId: "control-button-skip-back")
     }
 
+    func toggleShuffle() {
+        clickSpotifyButton(testId: "control-button-shuffle")
+    }
+
+    func toggleRepeat() {
+        clickSpotifyButton(testId: "control-button-repeat")
+    }
+
+    func toggleLike() {
+        let js = """
+        (function() {
+            const bar = document.querySelector('footer[data-testid="now-playing-bar"], .Root__now-playing-bar');
+            const btn = (bar && bar.querySelector('button[data-testid="add-button"]'))
+                || document.querySelector('button[data-testid="add-button"]');
+            if (btn) btn.click();
+        })();
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     func clickLyricsButton() {
         clickSpotifyButton(testId: "lyrics-button")
     }
 
+    func seek(to fraction: Double) {
+        let clamped = max(0.0, min(1.0, fraction))
+        let js = """
+        (function() {
+            const bar = document.querySelector('[data-testid="playback-progressbar"] [data-testid="progress-bar"]')
+                || document.querySelector('[data-testid="playback-progressbar"]');
+            if (!bar) return;
+            const rect = bar.getBoundingClientRect();
+            const x = rect.left + rect.width * \(clamped);
+            const y = rect.top + rect.height / 2;
+            const opts = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 };
+            bar.dispatchEvent(new PointerEvent('pointerdown', opts));
+            bar.dispatchEvent(new MouseEvent('mousedown', opts));
+            bar.dispatchEvent(new PointerEvent('pointerup', opts));
+            bar.dispatchEvent(new MouseEvent('mouseup', opts));
+            bar.dispatchEvent(new MouseEvent('click', opts));
+        })();
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    // MARK: - Script Message Handling
+
     func handleScriptMessage(_ body: Any) {
         guard let dict = body as? [String: Any] else { return }
+
         let title = (dict["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let artist = (dict["artist"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let album = (dict["album"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let artworkURL = (dict["artworkURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let contextName = (dict["contextName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let artworkURL = (dict["artworkURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isPlaying = (dict["isPlaying"] as? Bool) ?? false
+        let isShuffled = (dict["isShuffled"] as? Bool) ?? false
+        let repeatMode = (dict["repeatMode"] as? String) ?? "off"
+        let isLiked = (dict["isLiked"] as? Bool) ?? false
+        let positionText = (dict["positionText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
+        let durationText = (dict["durationText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
+        let progress = (dict["progress"] as? Double) ?? 0.0
 
-        let formattedLabel: String? = if !title.isEmpty && !artist.isEmpty {
-            "\(title) • \(artist)"
-        } else if !title.isEmpty {
-            title
-        } else {
-            nil
-        }
-        onPlaybackStateChange?(isPlaying, formattedLabel)
+        let state = SpotifyPlaybackState(
+            title: title,
+            artist: artist,
+            album: album,
+            contextName: contextName.isEmpty ? album : contextName,
+            artworkURL: artworkURL,
+            isPlaying: isPlaying,
+            isShuffled: isShuffled,
+            repeatMode: repeatMode,
+            isLiked: isLiked,
+            positionText: positionText.isEmpty ? "0:00" : positionText,
+            durationText: durationText.isEmpty ? "0:00" : durationText,
+            progress: max(0.0, min(1.0, progress))
+        )
+
+        onStateUpdate?(state, artworkURL == lastArtworkURL ? cachedArtworkImage : nil)
 
         guard !title.isEmpty else { return }
 
@@ -69,7 +154,7 @@ final class SpotifyMediaBridge {
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
 
-        if let artworkURL, artworkURL == lastArtworkURL, let cachedArtwork {
+        if !artworkURL.isEmpty, artworkURL == lastArtworkURL, let cachedArtwork {
             info[MPMediaItemPropertyArtwork] = cachedArtwork
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
             return
@@ -77,7 +162,7 @@ final class SpotifyMediaBridge {
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
 
-        guard let artworkURL, !artworkURL.isEmpty, let url = URL(string: artworkURL) else { return }
+        guard !artworkURL.isEmpty, let url = URL(string: artworkURL) else { return }
         lastArtworkURL = artworkURL
         artworkTask?.cancel()
         artworkTask = Task { [weak self] in
@@ -88,15 +173,19 @@ final class SpotifyMediaBridge {
                 await MainActor.run {
                     guard let self, self.lastArtworkURL == artworkURL else { return }
                     self.cachedArtwork = artwork
+                    self.cachedArtworkImage = image
                     var updated = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? info
                     updated[MPMediaItemPropertyArtwork] = artwork
                     MPNowPlayingInfoCenter.default().nowPlayingInfo = updated
+                    self.onStateUpdate?(state, image)
                 }
             } catch {
                 // Non-fatal: keep text metadata if artwork fetch fails.
             }
         }
     }
+
+    // MARK: - System Remote Commands
 
     private func registerRemoteCommandsIfNeeded() {
         guard !commandsRegistered else { return }
@@ -187,7 +276,7 @@ final class SpotifyMediaBridge {
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
-    // JS script injected into open.spotify.com to report Now Playing metadata & play state to Swift.
+    // JS script injected into open.spotify.com to report Now Playing metadata, controls state, and progress to Swift.
     static let metadataObserverScriptSource = """
     (function() {
         if (window.__visionSpotifyMediaBridgeInstalled) return;
@@ -195,11 +284,44 @@ final class SpotifyMediaBridge {
 
         let lastPayload = '';
 
+        function parseTimeToSeconds(text) {
+            if (!text) return 0;
+            const parts = text.trim().split(':').map(Number);
+            if (parts.some(isNaN)) return 0;
+            if (parts.length === 2) return parts[0] * 60 + parts[1];
+            if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+            return 0;
+        }
+
         function readMetadata() {
             const ms = navigator.mediaSession && navigator.mediaSession.metadata;
             const playPauseBtn = document.querySelector('button[data-testid="control-button-playpause"]');
             const playLabel = (playPauseBtn && playPauseBtn.getAttribute('aria-label') || '').toLowerCase();
             const isPlaying = playLabel.includes('pause');
+
+            const shuffleBtn = document.querySelector('button[data-testid="control-button-shuffle"]');
+            const isShuffled = !!(shuffleBtn && shuffleBtn.getAttribute('aria-checked') === 'true');
+
+            const repeatBtn = document.querySelector('button[data-testid="control-button-repeat"]');
+            let repeatMode = 'off';
+            if (repeatBtn) {
+                const checked = repeatBtn.getAttribute('aria-checked');
+                if (checked === 'mixed') repeatMode = 'track';
+                else if (checked === 'true') repeatMode = 'context';
+            }
+
+            const bar = document.querySelector('footer[data-testid="now-playing-bar"], .Root__now-playing-bar');
+            const likeBtn = (bar && bar.querySelector('button[data-testid="add-button"]'))
+                || document.querySelector('button[data-testid="add-button"]');
+            const isLiked = !!(likeBtn && likeBtn.getAttribute('aria-checked') === 'true');
+
+            const posEl = document.querySelector('[data-testid="playback-position"]');
+            const durEl = document.querySelector('[data-testid="playback-duration"]');
+            const positionText = (posEl && posEl.textContent) ? posEl.textContent.trim() : '0:00';
+            const durationText = (durEl && durEl.textContent) ? durEl.textContent.trim() : '0:00';
+            const posSec = parseTimeToSeconds(positionText);
+            const durSec = parseTimeToSeconds(durationText);
+            const progress = durSec > 0 ? Math.min(1, Math.max(0, posSec / durSec)) : 0;
 
             let title = (ms && ms.title) || '';
             let artist = (ms && ms.artist) || '';
@@ -219,9 +341,16 @@ final class SpotifyMediaBridge {
                 if (imgEl) artworkURL = imgEl.getAttribute('src') || '';
             }
 
-            if (!title) return;
+            const contextEl = document.querySelector('[data-testid="context-link"]')
+                || document.querySelector('[data-testid="now-playing-view"] a[href*="/playlist/"]')
+                || document.querySelector('[data-testid="now-playing-view"] a[href*="/album/"]');
+            const contextName = (contextEl && contextEl.textContent) ? contextEl.textContent.trim() : album;
 
-            const payload = { title, artist, album, artworkURL, isPlaying };
+            const payload = {
+                title, artist, album, contextName, artworkURL,
+                isPlaying, isShuffled, repeatMode, isLiked,
+                positionText, durationText, progress
+            };
             const serialized = JSON.stringify(payload);
             if (serialized === lastPayload) return;
             lastPayload = serialized;
@@ -233,9 +362,14 @@ final class SpotifyMediaBridge {
 
         const observer = new MutationObserver(readMetadata);
         if (document.body) {
-            observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-label', 'src'] });
+            observer.observe(document.body, {
+                subtree: true,
+                childList: true,
+                attributes: true,
+                attributeFilter: ['aria-label', 'aria-checked', 'src']
+            });
         }
-        setInterval(readMetadata, 2000);
+        setInterval(readMetadata, 1000);
         readMetadata();
     })();
     """
