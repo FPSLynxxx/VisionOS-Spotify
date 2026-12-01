@@ -15,6 +15,7 @@ struct SpotifyPlaybackState: Equatable {
     var positionText: String = "0:00"
     var durationText: String = "0:00"
     var progress: Double = 0.0
+    var volume: Double = 0.75
 
     var formattedLabel: String? {
         if !title.isEmpty && !artist.isEmpty {
@@ -110,6 +111,31 @@ final class SpotifyMediaBridge {
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
+    func setVolume(to fraction: Double) {
+        let clamped = max(0.0, min(1.0, fraction))
+        let js = """
+        (function() {
+            const bar = document.querySelector('[data-testid="volume-bar"] [data-testid="progress-bar"]')
+                || document.querySelector('[data-testid="volume-bar"]');
+            if (!bar) return;
+            const rect = bar.getBoundingClientRect();
+            const x = rect.left + rect.width * \(clamped);
+            const y = rect.top + rect.height / 2;
+            const opts = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 };
+            bar.dispatchEvent(new PointerEvent('pointerdown', opts));
+            bar.dispatchEvent(new MouseEvent('mousedown', opts));
+            bar.dispatchEvent(new PointerEvent('pointerup', opts));
+            bar.dispatchEvent(new MouseEvent('mouseup', opts));
+            bar.dispatchEvent(new MouseEvent('click', opts));
+        })();
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func toggleMute() {
+        clickSpotifyButton(testId: "volume-bar-toggle-mute-button")
+    }
+
     // MARK: - Script Message Handling
 
     func handleScriptMessage(_ body: Any) {
@@ -127,6 +153,7 @@ final class SpotifyMediaBridge {
         let positionText = (dict["positionText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
         let durationText = (dict["durationText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
         let progress = (dict["progress"] as? Double) ?? 0.0
+        let volume = (dict["volume"] as? Double) ?? 0.75
 
         let state = SpotifyPlaybackState(
             title: title,
@@ -140,7 +167,8 @@ final class SpotifyMediaBridge {
             isLiked: isLiked,
             positionText: positionText.isEmpty ? "0:00" : positionText,
             durationText: durationText.isEmpty ? "0:00" : durationText,
-            progress: max(0.0, min(1.0, progress))
+            progress: max(0.0, min(1.0, progress)),
+            volume: max(0.0, min(1.0, volume))
         )
 
         onStateUpdate?(state, artworkURL == lastArtworkURL ? cachedArtworkImage : nil)
@@ -346,10 +374,13 @@ final class SpotifyMediaBridge {
                 || document.querySelector('[data-testid="now-playing-view"] a[href*="/album/"]');
             const contextName = (contextEl && contextEl.textContent) ? contextEl.textContent.trim() : album;
 
+            const volInput = document.querySelector('[data-testid="volume-bar"] input[type="range"]');
+            const volume = volInput ? Math.min(1, Math.max(0, parseFloat(volInput.value) || 0)) : 0.75;
+
             const payload = {
                 title, artist, album, contextName, artworkURL,
                 isPlaying, isShuffled, repeatMode, isLiked,
-                positionText, durationText, progress
+                positionText, durationText, progress, volume
             };
             const serialized = JSON.stringify(payload);
             if (serialized === lastPayload) return;

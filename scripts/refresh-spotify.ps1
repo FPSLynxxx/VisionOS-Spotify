@@ -62,6 +62,8 @@ if (-not $Force -and (Test-Path $StampFile)) {
 
 Write-Log "Refresh due (Force=$Force). Checking if Apple Vision Pro is awake on Wi-Fi..."
 
+$ErrorActionPreference = "Continue"
+
 $null = & pymobiledevice3 lockdown info --remotepairing 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Log "Vision Pro not reachable on Wi-Fi right now (probably asleep). Will retry next check."
@@ -69,7 +71,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Log "Vision Pro reachable! Re-signing $UnsignedIpa with plumesign..."
-& $PlumesignExe sign --apple-id -p $UnsignedIpa -o $SignedIpa 2>&1 | Out-Null
+$null = & $PlumesignExe sign --apple-id -p $UnsignedIpa -o $SignedIpa 2>&1
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $SignedIpa)) {
     Write-Log "ERROR: plumesign failed with exit code $LASTEXITCODE."
     exit 1

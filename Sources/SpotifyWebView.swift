@@ -8,7 +8,7 @@ final class SpotifyWebViewModel: ObservableObject {
     static let homeURL = URL(string: "https://open.spotify.com")!
     static let lyricsURL = URL(string: "https://open.spotify.com/lyrics")!
     static let fullWindowSize = CGSize(width: 1280, height: 800)
-    static let miniPlayerWindowSize = CGSize(width: 520, height: 620)
+    static let miniPlayerWindowSize = CGSize(width: 560, height: 620)
 
     private enum DefaultsKey {
         static let lastURL = "VisionSpotify.lastURL"
@@ -145,6 +145,15 @@ final class SpotifyWebViewModel: ObservableObject {
     func seek(to fraction: Double) {
         playback.progress = max(0.0, min(1.0, fraction))
         mediaBridge.seek(to: fraction)
+    }
+
+    func setVolume(to fraction: Double) {
+        playback.volume = max(0.0, min(1.0, fraction))
+        mediaBridge.setVolume(to: fraction)
+    }
+
+    func toggleMute() {
+        mediaBridge.toggleMute()
     }
 
     // MARK: - Zoom Controls

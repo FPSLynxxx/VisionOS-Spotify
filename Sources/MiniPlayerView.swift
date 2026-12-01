@@ -3,12 +3,18 @@ import SwiftUI
 struct MiniPlayerView: View {
     @ObservedObject var model: SpotifyWebViewModel
 
+    @State private var draggingVolume: Double?
     private let spotifyGreen = Color(red: 0.114, green: 0.725, blue: 0.329)
+
+    private var displayedVolume: Double {
+        draggingVolume ?? model.playback.volume
+    }
 
     var body: some View {
         VStack(spacing: 14) {
-            // Top Floating Album Card (matches mockup: context header, square artwork, title/artist + actions)
-            VStack(alignment: .leading, spacing: 14) {
+            // Top Row: Floating Album Card + Right-Side Vertical Liquid Glass Volume Slider
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text(contextHeading)
                         .font(.subheadline.weight(.bold))
@@ -123,6 +129,9 @@ struct MiniPlayerView: View {
                     }
             }
             .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+
+                verticalVolumePill
+            }
 
             // Bottom Wider Liquid Glass Transport & Scrub Bar (matches mockup)
             VStack(spacing: 12) {
@@ -284,5 +293,80 @@ struct MiniPlayerView: View {
             return model.playback.album
         }
         return "Now Playing"
+    }
+
+    private var verticalVolumePill: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.8))
+
+            GeometryReader { geo in
+                let height = max(geo.size.height, 1)
+                let fillHeight = height * CGFloat(displayedVolume)
+
+                ZStack(alignment: .bottom) {
+                    Capsule()
+                        .fill(.white.opacity(0.2))
+                        .frame(width: 8)
+
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [.white, .white.opacity(0.85)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .frame(width: 8, height: max(fillHeight, 6))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let fraction = 1.0 - Double(value.location.y / height)
+                            draggingVolume = max(0.0, min(1.0, fraction))
+                        }
+                        .onEnded { value in
+                            let fraction = max(0.0, min(1.0, 1.0 - Double(value.location.y / height)))
+                            draggingVolume = nil
+                            model.setVolume(to: fraction)
+                        }
+                )
+            }
+            .frame(width: 28, height: 240)
+
+            Button {
+                model.toggleMute()
+            } label: {
+                Image(systemName: displayedVolume <= 0.01 ? "speaker.slash.fill" : "speaker.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(displayedVolume <= 0.01 ? Color.red.opacity(0.9) : Color.white.opacity(0.8))
+            }
+            .buttonStyle(.plain)
+            .help(displayedVolume <= 0.01 ? "Unmute" : "Mute")
+        }
+        .padding(.vertical, 16)
+        .padding(.horizontal, 10)
+        .background {
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .overlay {
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [.white.opacity(0.16), .black.opacity(0.28)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                }
+                .overlay {
+                    Capsule()
+                        .strokeBorder(.white.opacity(0.26), lineWidth: 1)
+                }
+        }
+        .glassBackgroundEffect(in: Capsule())
     }
 }
