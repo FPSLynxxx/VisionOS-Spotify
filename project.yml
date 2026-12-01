@@ -13,8 +13,17 @@ targets:
       - path: Resources/Assets.xcassets
       - path: Resources/liquid-glass.css
         buildPhase: resources
+    # XcodeGen rewrites this file from `properties` on every generate; keys must live here.
     info:
       path: Resources/Info.plist
+      properties:
+        CFBundleDisplayName: VisionSpotify
+        CFBundleShortVersionString: "1.0.0"
+        UIBackgroundModes: [audio]
+        UIApplicationSceneManifest:
+          UIApplicationPreferredDefaultSceneSessionRole: UIWindowSceneSessionRoleApplication
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations: {}
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.visionspotify.app
