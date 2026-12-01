@@ -29,8 +29,8 @@ struct MiniPlayerView: View {
         }
         .padding(10)
         .frame(
-            minWidth: model.isKaraokeMode ? 880 : 500,
-            minHeight: 620
+            minWidth: model.isKaraokeMode ? 920 : 540,
+            minHeight: 640
         )
         .onChange(of: model.playback.hasLyrics) { _, available in
             if !available && model.isKaraokeMode {
@@ -225,20 +225,20 @@ struct MiniPlayerView: View {
     // MARK: - Bottom Transport & Scrub Bar (with Karaoke Lyrics Button)
 
     private var transportBar: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
                 Button {
                     model.toggleShuffle()
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: "shuffle")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(model.playback.isShuffled ? spotifyGreen : Color.white.opacity(0.82))
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(model.playback.isShuffled ? spotifyGreen : Color.white.opacity(0.84))
                         Circle()
                             .fill(model.playback.isShuffled ? spotifyGreen : Color.clear)
                             .frame(width: 4, height: 4)
                     }
-                    .frame(width: 46, height: 46)
+                    .frame(width: 50, height: 50)
                     .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -249,9 +249,9 @@ struct MiniPlayerView: View {
                     model.previousTrack()
                 } label: {
                     Image(systemName: "backward.end.fill")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.94))
-                        .frame(width: 46, height: 46)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.95))
+                        .frame(width: 50, height: 50)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -264,14 +264,14 @@ struct MiniPlayerView: View {
                     ZStack {
                         Circle()
                             .fill(.white)
-                            .frame(width: 48, height: 48)
+                            .frame(width: 50, height: 50)
                             .shadow(color: .white.opacity(0.25), radius: 8)
                         Image(systemName: model.playback.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 19, weight: .bold))
+                            .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(.black)
                             .offset(x: model.playback.isPlaying ? 0 : 1.5)
                     }
-                    .frame(width: 54, height: 54)
+                    .frame(width: 56, height: 56)
                     .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -282,9 +282,9 @@ struct MiniPlayerView: View {
                     model.nextTrack()
                 } label: {
                     Image(systemName: "forward.end.fill")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.94))
-                        .frame(width: 46, height: 46)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.95))
+                        .frame(width: 50, height: 50)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -296,13 +296,13 @@ struct MiniPlayerView: View {
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: model.playback.repeatMode == "track" ? "repeat.1" : "repeat")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(model.playback.repeatMode != "off" ? spotifyGreen : Color.white.opacity(0.82))
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(model.playback.repeatMode != "off" ? spotifyGreen : Color.white.opacity(0.84))
                         Circle()
                             .fill(model.playback.repeatMode != "off" ? spotifyGreen : Color.clear)
                             .frame(width: 4, height: 4)
                     }
-                    .frame(width: 46, height: 46)
+                    .frame(width: 50, height: 50)
                     .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -315,17 +315,17 @@ struct MiniPlayerView: View {
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: model.isKaraokeMode ? "quote.bubble.fill" : "quote.bubble")
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(
                                 !model.playback.hasLyrics
                                     ? Color.white.opacity(0.28)
-                                    : (model.isKaraokeMode ? spotifyGreen : Color.white.opacity(0.84))
+                                    : (model.isKaraokeMode ? spotifyGreen : Color.white.opacity(0.86))
                             )
                         Circle()
                             .fill(model.isKaraokeMode ? spotifyGreen : Color.clear)
                             .frame(width: 4, height: 4)
                     }
-                    .frame(width: 46, height: 46)
+                    .frame(width: 50, height: 50)
                     .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -335,11 +335,11 @@ struct MiniPlayerView: View {
             }
 
             // Timestamps + Generous 28pt-tall Interactive Scrub Bar
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 Text(model.playback.positionText)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.75))
-                    .frame(minWidth: 34, alignment: .trailing)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.78))
+                    .frame(minWidth: 40, alignment: .trailing)
 
                 GeometryReader { geo in
                     let width = max(geo.size.width, 1)
@@ -367,15 +367,15 @@ struct MiniPlayerView: View {
                 .frame(height: 28)
 
                 Text(model.playback.durationText)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.75))
-                    .frame(minWidth: 34, alignment: .leading)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.78))
+                    .frame(minWidth: 40, alignment: .leading)
             }
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 14)
-        .frame(width: 470)
-        .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(.horizontal, 24)
+        .padding(.vertical, 16)
+        .frame(width: 520)
+        .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 
     private var contextHeading: String {

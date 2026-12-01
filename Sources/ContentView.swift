@@ -37,12 +37,13 @@ struct ContentView: View {
                     .padding(.top, 4)
             }
         }
-        // MARK: - Apple Music visionOS Left Floating Capsule Icon Rail (matches Image 1!)
+        // MARK: - Apple Music visionOS Left Floating Capsule Icon Rail (HIG 52pt targets, 62pt spacing)
         .ornament(
             visibility: model.isMiniPlayer ? .hidden : .visible,
-            attachmentAnchor: .scene(.leading)
+            attachmentAnchor: .scene(.leading),
+            contentAlignment: .trailing
         ) {
-            VStack(spacing: 6) {
+            VStack(spacing: 10) {
                 railIconButton(
                     icon: "house.fill",
                     isSelected: model.activeTab == .home && !model.isCoverflowMode && !model.isLyricsMode,
@@ -97,25 +98,27 @@ struct ContentView: View {
                 }
                 .keyboardShortcut("f", modifiers: .command)
             }
-            .padding(.vertical, 10)
-            .padding(.horizontal, 8)
+            .padding(.vertical, 12)
+            .padding(.horizontal, 10)
             .glassBackgroundEffect(in: Capsule())
+            .padding(.trailing, 22)
         }
-        // MARK: - Exact Apple Music visionOS Bottom Floating Capsule Bar (matches Image 1 & Image 2!)
+        // MARK: - Exact Apple Music visionOS Bottom Floating Capsule Bar (HIG 48-52pt targets)
         .ornament(
             visibility: model.isMiniPlayer ? .hidden : .visible,
-            attachmentAnchor: .scene(.bottom)
+            attachmentAnchor: .scene(.bottom),
+            contentAlignment: .top
         ) {
-            HStack(spacing: 12) {
+            HStack(spacing: 16) {
                 // Left Transport: Prev / Play-Pause / Next
-                HStack(spacing: 4) {
+                HStack(spacing: 8) {
                     Button {
                         model.previousTrack()
                     } label: {
                         Image(systemName: "backward.fill")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.92))
-                            .frame(width: 42, height: 42)
+                            .frame(width: 48, height: 48)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -126,9 +129,9 @@ struct ContentView: View {
                         model.togglePlayPause()
                     } label: {
                         Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 20, weight: .bold))
+                            .font(.system(size: 22, weight: .bold))
                             .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
+                            .frame(width: 52, height: 52)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -139,9 +142,9 @@ struct ContentView: View {
                         model.nextTrack()
                     } label: {
                         Image(systemName: "forward.fill")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.92))
-                            .frame(width: 42, height: 42)
+                            .frame(width: 48, height: 48)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -149,13 +152,13 @@ struct ContentView: View {
                     .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
                 }
 
-                // Center Recessed Now-Playing Capsule (with embedded progress bar + menu)
-                VStack(spacing: 4) {
-                    HStack(spacing: 10) {
+                // Center Recessed Now-Playing Capsule (roomy text padding + 40pt controls)
+                VStack(spacing: 6) {
+                    HStack(spacing: 12) {
                         Button {
                             model.toggleMiniPlayer()
                         } label: {
-                            HStack(spacing: 10) {
+                            HStack(spacing: 12) {
                                 Group {
                                     if let artwork = model.artworkImage {
                                         Image(uiImage: artwork)
@@ -163,7 +166,7 @@ struct ContentView: View {
                                             .scaledToFill()
                                     } else {
                                         ZStack {
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
                                                 .fill(.white.opacity(0.12))
                                             Image(systemName: "music.note")
                                                 .font(.caption)
@@ -171,20 +174,21 @@ struct ContentView: View {
                                         }
                                     }
                                 }
-                                .frame(width: 36, height: 36)
-                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .frame(width: 42, height: 42)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                                VStack(alignment: .leading, spacing: 1) {
+                                VStack(alignment: .leading, spacing: 3) {
                                     Text(model.playback.title.isEmpty ? "Not Playing" : model.playback.title)
-                                        .font(.caption.weight(.semibold))
+                                        .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.white)
                                         .lineLimit(1)
                                     Text(model.playback.artist.isEmpty ? "Spotify" : model.playback.artist)
-                                        .font(.caption2)
-                                        .foregroundStyle(.white.opacity(0.68))
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.70))
                                         .lineLimit(1)
                                 }
-                                .frame(width: 170, alignment: .leading)
+                                .frame(width: 195, alignment: .leading)
+                                .padding(.trailing, 4)
                             }
                             .contentShape(Rectangle())
                         }
@@ -196,9 +200,9 @@ struct ContentView: View {
                             model.toggleShuffle()
                         } label: {
                             Image(systemName: "shuffle")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(model.playback.isShuffled ? spotifyGreen : Color.white.opacity(0.75))
-                                .frame(width: 32, height: 32)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(model.playback.isShuffled ? spotifyGreen : Color.white.opacity(0.78))
+                                .frame(width: 40, height: 40)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -278,9 +282,9 @@ struct ContentView: View {
                             }
                         } label: {
                             Image(systemName: "ellipsis")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.8))
-                                .frame(width: 32, height: 32)
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 40, height: 40)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -292,8 +296,8 @@ struct ContentView: View {
                         let width = max(geo.size.width, 1)
                         let fillWidth = width * CGFloat(model.playback.progress)
                         ZStack(alignment: .leading) {
-                            Capsule().fill(.white.opacity(0.2)).frame(height: 3)
-                            Capsule().fill(.white.opacity(0.9)).frame(width: max(fillWidth, 3), height: 3)
+                            Capsule().fill(.white.opacity(0.2)).frame(height: 4)
+                            Capsule().fill(.white.opacity(0.92)).frame(width: max(fillWidth, 4), height: 4)
                         }
                         .frame(maxHeight: .infinity)
                         .contentShape(Rectangle())
@@ -304,32 +308,32 @@ struct ContentView: View {
                                 }
                         )
                     }
-                    .frame(height: 10)
+                    .frame(height: 14)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
                 .background {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(.black.opacity(0.26))
                         .overlay {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
                                 .strokeBorder(.white.opacity(0.14), lineWidth: 1)
                         }
                 }
 
-                // Right Controls: Lyrics, Coverflow, Volume Popover
-                HStack(spacing: 4) {
+                // Right Controls: Lyrics, Coverflow, Volume Popover (48pt targets)
+                HStack(spacing: 8) {
                     Button {
                         model.toggleLyricsMode()
                     } label: {
                         Image(systemName: model.isLyricsMode ? "quote.bubble.fill" : "quote.bubble")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(
                                 !model.playback.hasLyrics && !model.isLyricsMode
                                     ? Color.white.opacity(0.28)
-                                    : (model.isLyricsMode ? spotifyGreen : Color.white.opacity(0.88))
+                                    : (model.isLyricsMode ? spotifyGreen : Color.white.opacity(0.9))
                             )
-                            .frame(width: 42, height: 42)
+                            .frame(width: 48, height: 48)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -341,9 +345,9 @@ struct ContentView: View {
                         model.toggleCoverflow()
                     } label: {
                         Image(systemName: model.isCoverflowMode ? "rectangle.stack.fill" : "rectangle.stack")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(model.isCoverflowMode ? spotifyGreen : Color.white.opacity(0.88))
-                            .frame(width: 42, height: 42)
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(model.isCoverflowMode ? spotifyGreen : Color.white.opacity(0.9))
+                            .frame(width: 48, height: 48)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -353,22 +357,23 @@ struct ContentView: View {
                         showVolumePopover.toggle()
                     } label: {
                         Image(systemName: model.playback.volume <= 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.88))
-                            .frame(width: 42, height: 42)
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 48, height: 48)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
                     .popover(isPresented: $showVolumePopover) {
-                        HStack(spacing: 12) {
+                        HStack(spacing: 14) {
                             Button {
                                 model.toggleMute()
                             } label: {
                                 Image(systemName: model.playback.volume <= 0.01 ? "speaker.slash.fill" : "speaker.fill")
-                                    .frame(width: 34, height: 34)
+                                    .frame(width: 40, height: 40)
                             }
                             .buttonStyle(.plain)
+                            .hoverEffect(.highlight)
 
                             Slider(
                                 value: Binding(
@@ -377,18 +382,19 @@ struct ContentView: View {
                                 ),
                                 in: 0...1
                             )
-                            .frame(width: 160)
+                            .frame(width: 180)
 
                             Image(systemName: "speaker.wave.3.fill")
                                 .font(.caption)
                         }
-                        .padding(16)
+                        .padding(18)
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
             .glassBackgroundEffect(in: Capsule())
+            .padding(.top, 18)
         }
         .alert("Sign Out & Clear Session?", isPresented: $showClearSessionAlert) {
             Button("Cancel", role: .cancel) {}
@@ -403,9 +409,9 @@ struct ContentView: View {
     private func railIconButton(icon: String, isSelected: Bool, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.75))
-                .frame(width: 44, height: 44)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.78))
+                .frame(width: 52, height: 52)
                 .background {
                     if isSelected {
                         Circle().fill(.white.opacity(0.24))
