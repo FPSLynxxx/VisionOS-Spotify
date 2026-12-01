@@ -16,7 +16,7 @@ struct ImmersiveView: View {
     @State private var dragMode: DragMode = .undecided
     @State private var dragStartHand: SIMD3<Float>?
 
-    private enum DragMode { case undecided, spin, grab }
+    private enum DragMode { case undecided, spin, grab, movePanel }
 
     private static let ringItemLimit = 40
 
@@ -52,6 +52,10 @@ struct ImmersiveView: View {
                 .targetedToAnyEntity()
                 .onChanged { value in
                     let hand = value.convert(value.location3D, from: .local, to: .scene)
+                    if dragMode == .undecided && scene.isPanelGrabber(value.entity) {
+                        dragMode = .movePanel
+                        scene.beginPanelMove(hand: hand)
+                    }
                     if dragMode == .undecided {
                         guard scene.isRingEntity(value.entity) else { return }
                         let start = dragStartHand ?? hand
@@ -71,6 +75,8 @@ struct ImmersiveView: View {
                     switch dragMode {
                     case .grab:
                         scene.moveGrab(hand: hand)
+                    case .movePanel:
+                        scene.movePanel(hand: hand)
                     case .spin:
                         let start = ringDragStart ?? scene.ringAngle
                         ringDragStart = start
@@ -263,13 +269,17 @@ final class ImmersiveScene {
     private let ringRoot = Entity()
     private let stage = Entity()
     private let visualizerAnchor = Entity()
-    /// Environment: `sky` shows the current palette; `incomingSky` (just inside it) fades the next
-    /// song's palette in, then hands its material over. `skyRoot` carries the Digital Crown opacity.
+    /// Environment: one inverted sphere whose small gradient texture is regenerated a few times while
+    /// blending from one song's palette to the next. `skyRoot` carries the Digital Crown opacity.
     private let skyRoot = Entity()
     private let sky: ModelEntity
-    private let incomingSky: ModelEntity
-    private var skyFadeProgress: Float?
+    private var skyPalette: [SIMD3<Float>] = ImmersiveScene.defaultPalette
+    private var skyFade: (from: [SIMD3<Float>], to: [SIMD3<Float>], progress: Float, sinceRedraw: Float)?
+    private var skyRedrawGeneration = 0
     private static let skyFadeDuration: Float = 1.8
+    /// Seconds between texture redraws while fading (cheap 64×32 texture, so ~12 steps per fade).
+    private static let skyRedrawInterval: Float = 0.15
+    private static let defaultPalette: [SIMD3<Float>] = [SIMD3(0.35, 0.45, 0.9), SIMD3(0.7, 0.35, 0.8), SIMD3(0.3, 0.7, 0.8)]
     /// Glowing frame behind the playing song's card.
     private let ringIndicator: ModelEntity
     private var ringEntries: [RingEntry] = []
@@ -296,7 +306,12 @@ final class ImmersiveScene {
     private var cardsByKey: [String: ModelEntity] = [:]
     private var textureCache: [String: TextureResource] = [:]
     private var artworkPlane: ModelEntity
-    private var panel: Entity?
+    /// Holds the SwiftUI control panel and its grab bar so they move together.
+    private let panelRoot = Entity()
+    private let panelGrabber: ModelEntity
+    private var panelGrabOffset: SIMD3<Float> = .zero
+    /// Once the user has placed the panel, re-layout (eye height, ring size) leaves it alone.
+    private var panelMoved = false
     /// Head height the layout was built for; replaced by the measured value once world tracking reports it.
     private var eyeHeight: Float = 1.3
     private var displayedRingAngle: Float = 0
@@ -321,12 +336,10 @@ final class ImmersiveScene {
     }
 
     init() {
-        // Inverted spheres: the artwork-coloured environment the Digital Crown fades in.
+        // Inverted sphere: the artwork-coloured environment the Digital Crown fades in.
         var skyMaterial = UnlitMaterial(color: UIColor(red: 0.10, green: 0.12, blue: 0.22, alpha: 1))
         skyMaterial.faceCulling = .front
         sky = ModelEntity(mesh: .generateSphere(radius: 40), materials: [skyMaterial])
-        incomingSky = ModelEntity(mesh: .generateSphere(radius: 39), materials: [skyMaterial])
-        incomingSky.components.set(OpacityComponent(opacity: 0))
         artworkPlane = ModelEntity(
             mesh: .generatePlane(width: 1.3, height: 1.3, cornerRadius: 0.06),
             materials: [UnlitMaterial(color: UIColor(white: 0.15, alpha: 1))]
@@ -360,8 +373,21 @@ final class ImmersiveScene {
             edge.position = offset
             slotOutline.addChild(edge)
         }
+        var grabberMaterial = UnlitMaterial(color: .white)
+        grabberMaterial.blending = .transparent(opacity: 0.65)
+        panelGrabber = ModelEntity(
+            mesh: .generateBox(width: 0.14, height: 0.012, depth: 0.012, cornerRadius: 0.006),
+            materials: [grabberMaterial]
+        )
+        panelGrabber.position = [0, -Self.panelHeight / 2 - 0.035, 0]
+        panelGrabber.components.set(InputTargetComponent())
+        // Generous hit area so the thin bar is easy to pinch.
+        panelGrabber.components.set(CollisionComponent(shapes: [.generateBox(width: 0.24, height: 0.06, depth: 0.06)]))
+        panelGrabber.components.set(HoverEffectComponent())
+        panelRoot.addChild(panelGrabber)
+        root.addChild(panelRoot)
+
         skyRoot.addChild(sky)
-        skyRoot.addChild(incomingSky)
         root.addChild(skyRoot)
 
         root.addChild(ringRoot)
@@ -383,8 +409,7 @@ final class ImmersiveScene {
     }
 
     func attachPanel(_ entity: Entity) {
-        panel = entity
-        root.addChild(entity)
+        panelRoot.addChild(entity)
         layout(eyeHeight: eyeHeight)
     }
 
@@ -392,15 +417,41 @@ final class ImmersiveScene {
     func layout(eyeHeight: Float) {
         self.eyeHeight = eyeHeight
         ringRoot.position = [0, eyeHeight - Self.cardSize / 2, 0]
-        panel?.position = [0, eyeHeight - Self.cardSize - 0.1 - Self.panelHeight / 2, -1.35]
+        if !panelMoved {
+            panelRoot.position = [0, eyeHeight - Self.cardSize - 0.1 - Self.panelHeight / 2, -1.35]
+        }
         // Big cover sits on top of the ring, just above the front (playing) card.
         let stageSize: Float = 0.9
         stage.scale = SIMD3(repeating: stageSize / 1.3)
         stage.position = [0, eyeHeight + 0.12 + stageSize / 2, -ringRadius]
     }
 
+    // MARK: Movable player panel
+
+    /// Window-bar style handle under the panel; dragging it moves the panel.
+    func isPanelGrabber(_ entity: Entity) -> Bool {
+        entity === panelGrabber
+    }
+
+    func beginPanelMove(hand: SIMD3<Float>) {
+        panelGrabOffset = panelRoot.position - hand
+        panelMoved = true
+    }
+
+    func movePanel(hand: SIMD3<Float>) {
+        let position = hand + panelGrabOffset
+        panelRoot.position = position
+        // Keep it facing the user.
+        panelRoot.orientation = simd_quatf(angle: atan2(-position.x, -position.z), axis: [0, 1, 0])
+    }
+
     func setImmersionAmount(_ amount: Double) {
-        skyRoot.components.set(OpacityComponent(opacity: Float(min(max(amount, 0), 1))))
+        // Fully immersed: drop the component so the sky renders opaque (no full-sphere blending cost).
+        if amount >= 0.999 {
+            skyRoot.components.remove(OpacityComponent.self)
+        } else {
+            skyRoot.components.set(OpacityComponent(opacity: Float(max(amount, 0))))
+        }
     }
 
     func setVisible(ring: Bool, stage showStage: Bool, visualizer showVisualizer: Bool) {
@@ -424,17 +475,16 @@ final class ImmersiveScene {
         ringIndicator.components.set(OpacityComponent(opacity: 0.55 + 0.35 * sin(time * 3)))
         armHeldCardIfReady()
 
-        if var progress = skyFadeProgress {
-            progress = min(1, progress + deltaTime / Self.skyFadeDuration)
-            let eased = progress * progress * (3 - 2 * progress)
-            incomingSky.components.set(OpacityComponent(opacity: eased))
-            if progress >= 1 {
-                sky.model?.materials = incomingSky.model?.materials ?? []
-                incomingSky.components.set(OpacityComponent(opacity: 0))
-                skyFadeProgress = nil
-            } else {
-                skyFadeProgress = progress
+        if var fade = skyFade {
+            fade.progress = min(1, fade.progress + deltaTime / Self.skyFadeDuration)
+            fade.sinceRedraw += deltaTime
+            if fade.sinceRedraw >= Self.skyRedrawInterval || fade.progress >= 1 {
+                fade.sinceRedraw = 0
+                let t = fade.progress * fade.progress * (3 - 2 * fade.progress)
+                skyPalette = zip(fade.from, fade.to).map { $0 * (1 - t) + $1 * t }
+                drawSky(skyPalette)
             }
+            skyFade = fade.progress >= 1 ? nil : fade
         }
     }
 
@@ -639,17 +689,8 @@ final class ImmersiveScene {
     func updateArtwork(_ image: UIImage?) {
         guard let image, let cgImage = image.cgImage else { return }
 
-        Task {
-            guard let skyImage = Self.environmentImage(from: cgImage),
-                  let texture = try? await TextureResource(image: skyImage, options: .init(semantic: .color)) else { return }
-            var skyMaterial = UnlitMaterial()
-            skyMaterial.color = .init(tint: .white, texture: .init(texture))
-            skyMaterial.faceCulling = .front
-            // Cross-fade from the current palette to the new song's.
-            incomingSky.model?.materials = [skyMaterial]
-            incomingSky.components.set(OpacityComponent(opacity: 0))
-            skyFadeProgress = 0
-        }
+        // Blend the environment from the current palette to this song's.
+        skyFade = (from: skyPalette, to: Self.vividPalette(of: cgImage, count: 3), progress: 0, sinceRedraw: Self.skyRedrawInterval)
 
         Task {
             guard let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color)) else { return }
@@ -663,11 +704,25 @@ final class ImmersiveScene {
         return material
     }
 
-    /// Equirectangular sky texture from the artwork's palette: three vivid colours blended around and
-    /// top-to-bottom, with a brightness floor so dark artwork never leaves black patches.
-    private static func environmentImage(from cgImage: CGImage) -> CGImage? {
-        let palette = vividPalette(of: cgImage, count: 3)
-        let width = 128, height = 64
+    /// Replace the sky texture with one drawn from `palette`; older in-flight redraws are discarded.
+    private func drawSky(_ palette: [SIMD3<Float>]) {
+        skyRedrawGeneration += 1
+        let generation = skyRedrawGeneration
+        guard let image = Self.environmentImage(palette: palette) else { return }
+        Task {
+            guard let texture = try? await TextureResource(image: image, options: .init(semantic: .color)),
+                  generation == skyRedrawGeneration else { return }
+            var material = UnlitMaterial()
+            material.color = .init(tint: .white, texture: .init(texture))
+            material.faceCulling = .front
+            sky.model?.materials = [material]
+        }
+    }
+
+    /// Equirectangular sky texture from a palette: three vivid colours blended around and
+    /// top-to-bottom (the palette's brightness floor keeps dark artwork from leaving black patches).
+    private static func environmentImage(palette: [SIMD3<Float>]) -> CGImage? {
+        let width = 64, height = 32
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
             let v = Float(y) / Float(height - 1) // 0 = zenith, 1 = nadir

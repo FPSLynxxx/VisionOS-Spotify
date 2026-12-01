@@ -131,6 +131,8 @@ struct SpotifyPlaybackState: Equatable {
     var pagePath: String = ""
     /// Route of what's playing: the "Playing from" playlist/album/collection, else the song's album.
     var contextPath: String = ""
+    /// True when `contextPath` is only the song's album (Now Playing view closed), not the real context.
+    var contextIsGuess: Bool = true
     /// Tracklist rows collected for `pagePath` (empty on non-tracklist pages).
     var tracks: [SpotifyTrack] = []
 
@@ -407,6 +409,7 @@ final class SpotifyMediaBridge {
         let isLoggedIn = (dict["isLoggedIn"] as? Bool) ?? true
         let pagePath = (dict["pagePath"] as? String) ?? ""
         let contextPath = (dict["contextPath"] as? String) ?? ""
+        let contextIsGuess = (dict["contextIsGuess"] as? Bool) ?? true
         let tracks: [SpotifyTrack] = ((dict["tracks"] as? [[String: Any]]) ?? []).compactMap { row in
             guard let rowIndex = row["rowIndex"] as? Int,
                   let title = row["title"] as? String, !title.isEmpty else { return nil }
@@ -441,6 +444,7 @@ final class SpotifyMediaBridge {
             isLoggedIn: isLoggedIn,
             pagePath: pagePath,
             contextPath: contextPath,
+            contextIsGuess: contextIsGuess,
             tracks: tracks
         )
 
@@ -801,6 +805,7 @@ final class SpotifyMediaBridge {
             const contextName = (contextEl && contextEl.textContent) ? contextEl.textContent.trim() : album;
             const contextLink = contextEl || document.querySelector('a[data-testid="context-item-link"][href^="/album/"]');
             const contextPath = contextLink ? new URL(contextLink.getAttribute('href'), location.origin).pathname : '';
+            const contextIsGuess = !contextEl;
 
             const lyricsBtn = bar.querySelector('button[data-testid="lyrics-button"]')
                 || document.querySelector('button[data-testid="lyrics-button"]');
@@ -930,7 +935,7 @@ final class SpotifyMediaBridge {
             const tracks = readTrackRows(pagePath);
 
             const payload = {
-                title, artist, album, contextName, contextPath, artworkURL,
+                title, artist, album, contextName, contextPath, contextIsGuess, artworkURL,
                 isPlaying, isShuffled, repeatMode, isLiked,
                 hasLyrics, lyricsLines, activeLyricIndex, coverflowItems,
                 positionText, durationText, progress, volume,

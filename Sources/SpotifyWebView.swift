@@ -376,7 +376,10 @@ final class SpotifyWebViewModel: ObservableObject {
                 fallbackArtworkURL: contextArtwork.isEmpty ? state.artworkURL : contextArtwork
             )
             if context != ringContext { ringContext = context }
-        } else if isImmersiveOpen, ringContext?.path != path, ringCollectRequested != path {
+        } else if isImmersiveOpen, ringContext?.path != path, ringCollectRequested != path,
+                  !state.contextIsGuess || ringContext == nil {
+            // A guessed album changes with every song; only use it when the ring has nothing yet,
+            // so song changes don't send the page off to scroll through a new tracklist each time.
             ringCollectRequested = path
             debugLog("Collecting ring tracks for \(path)")
             mediaBridge.openAndCollectTracks(path: path)
