@@ -12,6 +12,9 @@ struct SpotifyPlaybackState: Equatable {
     var isShuffled: Bool = false
     var repeatMode: String = "off" // "off" | "context" | "track"
     var isLiked: Bool = false
+    var hasLyrics: Bool = false
+    var lyricsLines: [String] = []
+    var activeLyricIndex: Int = -1
     var positionText: String = "0:00"
     var durationText: String = "0:00"
     var progress: Double = 0.0
@@ -130,7 +133,49 @@ final class SpotifyMediaBridge {
     }
 
     func clickLyricsButton() {
-        clickSpotifyButton(testId: "lyrics-button")
+        let js = """
+        (function() {
+            \(Self.clickHelperJS)
+            const btn = document.querySelector('button[data-testid="lyrics-button"]')
+                || document.querySelector('button[aria-label*="lyrics" i]');
+            if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+                __visionClick(btn);
+            }
+        })();
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func seekToLyric(index: Int) {
+        let js = """
+        (function() {
+            \(Self.clickHelperJS)
+            const lines = document.querySelectorAll('[data-testid="fullscreen-lyric"]');
+            if (lines && lines[\(index)]) {
+                __visionClick(lines[\(index)]);
+            }
+        })();
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    // Navigate inside Spotify's React Router without reloading the page (keeps music playing!).
+    func navigateSPA(path: String) {
+        let js = """
+        (function() {
+            \(Self.clickHelperJS)
+            const link = document.querySelector('a[href="\(path)"]');
+            if (link) {
+                __visionClick(link);
+                return;
+            }
+            if (window.location.pathname !== '\(path)') {
+                window.history.pushState({}, '', '\(path)');
+                window.dispatchEvent(new PopStateEvent('popstate'));
+            }
+        })();
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func seek(to fraction: Double) {
@@ -193,6 +238,9 @@ final class SpotifyMediaBridge {
         let isShuffled = (dict["isShuffled"] as? Bool) ?? false
         let repeatMode = (dict["repeatMode"] as? String) ?? "off"
         let isLiked = (dict["isLiked"] as? Bool) ?? false
+        let hasLyrics = (dict["hasLyrics"] as? Bool) ?? false
+        let lyricsLines = (dict["lyricsLines"] as? [String]) ?? []
+        let activeLyricIndex = (dict["activeLyricIndex"] as? Int) ?? -1
         let positionText = (dict["positionText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
         let durationText = (dict["durationText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
         let progress = (dict["progress"] as? Double) ?? 0.0
@@ -208,6 +256,9 @@ final class SpotifyMediaBridge {
             isShuffled: isShuffled,
             repeatMode: repeatMode,
             isLiked: isLiked,
+            hasLyrics: hasLyrics,
+            lyricsLines: lyricsLines,
+            activeLyricIndex: activeLyricIndex,
             positionText: positionText.isEmpty ? "0:00" : positionText,
             durationText: durationText.isEmpty ? "0:00" : durationText,
             progress: max(0.0, min(1.0, progress)),
@@ -427,12 +478,30 @@ final class SpotifyMediaBridge {
                 || document.querySelector('[data-testid="now-playing-view"] a[href*="/album/"]');
             const contextName = (contextEl && contextEl.textContent) ? contextEl.textContent.trim() : album;
 
+            const lyricsBtn = bar.querySelector('button[data-testid="lyrics-button"]')
+                || document.querySelector('button[data-testid="lyrics-button"]');
+            const hasLyrics = !!(lyricsBtn && !lyricsBtn.disabled && lyricsBtn.getAttribute('aria-disabled') !== 'true');
+
+            const lyricEls = Array.from(document.querySelectorAll('[data-testid="fullscreen-lyric"]'));
+            const lyricsLines = [];
+            let activeLyricIndex = -1;
+            lyricEls.forEach((el, idx) => {
+                const text = (el.textContent || '').trim();
+                lyricsLines.push(text);
+                const cls = el.className || '';
+                const styleColor = window.getComputedStyle(el).color || '';
+                if (cls.includes('active') || el.getAttribute('aria-current') === 'true' || styleColor === 'rgb(255, 255, 255)') {
+                    activeLyricIndex = idx;
+                }
+            });
+
             const volInput = document.querySelector('[data-testid="volume-bar"] input[type="range"]');
             const volume = volInput ? Math.min(1, Math.max(0, parseFloat(volInput.value) || 0)) : 0.75;
 
             const payload = {
                 title, artist, album, contextName, artworkURL,
                 isPlaying, isShuffled, repeatMode, isLiked,
+                hasLyrics, lyricsLines, activeLyricIndex,
                 positionText, durationText, progress, volume
             };
             const serialized = JSON.stringify(payload);

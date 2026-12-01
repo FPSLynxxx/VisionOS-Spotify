@@ -3,13 +3,25 @@ import SwiftUI
 import UIKit
 import WebKit
 
+enum SpotifyTab: Equatable {
+    case home
+    case search
+    case library
+    case liked
+    case other
+}
+
 @MainActor
 final class SpotifyWebViewModel: ObservableObject {
-    static let homeURL = URL(string: "https://open.spotify.com")!
+    static let homeURL = URL(string: "https://open.spotify.com/")!
+    static let searchURL = URL(string: "https://open.spotify.com/search")!
+    static let libraryURL = URL(string: "https://open.spotify.com/collection/playlists")!
+    static let likedURL = URL(string: "https://open.spotify.com/collection/tracks")!
     static let lyricsURL = URL(string: "https://open.spotify.com/lyrics")!
     static let fullWindowSize = CGSize(width: 1280, height: 800)
     static let fullWindowMinSize = CGSize(width: 720, height: 540)
     static let miniPlayerWindowSize = CGSize(width: 500, height: 620)
+    static let karaokeWindowSize = CGSize(width: 880, height: 620)
 
     private enum DefaultsKey {
         static let lastURL = "VisionSpotify.lastURL"
@@ -25,7 +37,9 @@ final class SpotifyWebViewModel: ObservableObject {
     @Published var canGoForward = false
     @Published var isLoading = false
     @Published var isMiniPlayer = false
+    @Published var isKaraokeMode = false
     @Published var isLyricsMode = false
+    @Published var activeTab: SpotifyTab = .home
     @Published var playback = SpotifyPlaybackState()
     @Published var artworkImage: UIImage?
     @Published var nowPlaying: String?
@@ -86,7 +100,19 @@ final class SpotifyWebViewModel: ObservableObject {
 
     func rememberURL(_ url: URL?) {
         guard let url, url.host == "open.spotify.com" else { return }
-        if url.path == "/lyrics" { return }
+        let path = url.path
+        if path == "/" || path.isEmpty {
+            activeTab = .home
+        } else if path.hasPrefix("/search") {
+            activeTab = .search
+        } else if path.hasPrefix("/collection/tracks") {
+            activeTab = .liked
+        } else if path.hasPrefix("/collection") {
+            activeTab = .library
+        } else {
+            activeTab = .other
+        }
+        if path == "/lyrics" { return }
         UserDefaults.standard.set(url.absoluteString, forKey: DefaultsKey.lastURL)
     }
 
@@ -109,12 +135,35 @@ final class SpotifyWebViewModel: ObservableObject {
         }
     }
 
-    func goHome() {
+    func navigate(to url: URL, tab: SpotifyTab) {
         if isLyricsMode {
             isLyricsMode = false
             applyVisualModes()
         }
-        webView?.load(URLRequest(url: Self.homeURL))
+        activeTab = tab
+        // Use in-page SPA routing when already on open.spotify.com so music never pauses.
+        if webView?.url?.host == "open.spotify.com" {
+            let path = url.path.isEmpty ? "/" : url.path
+            mediaBridge.navigateSPA(path: path)
+        } else {
+            webView?.load(URLRequest(url: url))
+        }
+    }
+
+    func goHome() {
+        navigate(to: Self.homeURL, tab: .home)
+    }
+
+    func openSearch() {
+        navigate(to: Self.searchURL, tab: .search)
+    }
+
+    func openLibrary() {
+        navigate(to: Self.libraryURL, tab: .library)
+    }
+
+    func openLikedSongs() {
+        navigate(to: Self.likedURL, tab: .liked)
     }
 
     // MARK: - Playback Controls
@@ -186,10 +235,12 @@ final class SpotifyWebViewModel: ObservableObject {
         if nextMini && isLyricsMode {
             isLyricsMode = false
         }
+        if !nextMini {
+            isKaraokeMode = false
+        }
 
-        // Request visionOS window geometry update immediately before SwiftUI transition
-        // so the window resizes without waiting for spring layout settlement.
-        applyWindowGeometry(miniPlayer: nextMini)
+        // Request visionOS window geometry update immediately before SwiftUI transition.
+        applyWindowGeometry(miniPlayer: nextMini, karaoke: nextMini && isKaraokeMode)
 
         withAnimation(.easeOut(duration: 0.16)) {
             isMiniPlayer = nextMini
@@ -202,34 +253,60 @@ final class SpotifyWebViewModel: ObservableObject {
         }
     }
 
+    func toggleKaraokeMode() {
+        guard isMiniPlayer else { return }
+        if !isKaraokeMode && !playback.hasLyrics { return }
+        let nextKaraoke = !isKaraokeMode
+
+        applyWindowGeometry(miniPlayer: true, karaoke: nextKaraoke)
+
+        withAnimation(.easeOut(duration: 0.2)) {
+            isKaraokeMode = nextKaraoke
+        }
+
+        // Click Spotify's in-page Lyrics button without reloading the page (zero audio pause!).
+        let onLyricsPage = webView?.url?.path == "/lyrics"
+        if nextKaraoke && !onLyricsPage {
+            mediaBridge.clickLyricsButton()
+        } else if !nextKaraoke && onLyricsPage {
+            mediaBridge.clickLyricsButton()
+        }
+    }
+
+    func seekToLyric(index: Int) {
+        mediaBridge.seekToLyric(index: index)
+    }
+
     func toggleLyricsMode() {
+        guard playback.hasLyrics || isLyricsMode else { return }
         if !isLyricsMode && isMiniPlayer {
             isMiniPlayer = false
-            applyWindowGeometry(miniPlayer: false)
+            isKaraokeMode = false
+            applyWindowGeometry(miniPlayer: false, karaoke: false)
         }
         isLyricsMode.toggle()
         applyVisualModes()
 
-        if isLyricsMode {
-            if webView?.url?.path != "/lyrics" {
-                mediaBridge.clickLyricsButton()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                    guard let self, self.isLyricsMode, self.webView?.url?.path != "/lyrics" else { return }
-                    self.webView?.load(URLRequest(url: Self.lyricsURL))
-                }
-            }
-        } else if webView?.url?.path == "/lyrics" {
-            if webView?.canGoBack == true {
-                webView?.goBack()
-            } else {
-                webView?.load(URLRequest(url: Self.homeURL))
-            }
+        // Pure SPA click — never calls webView.load() so playback never pauses or freezes!
+        let onLyricsPage = webView?.url?.path == "/lyrics"
+        if isLyricsMode && !onLyricsPage {
+            mediaBridge.clickLyricsButton()
+        } else if !isLyricsMode && onLyricsPage {
+            mediaBridge.clickLyricsButton()
         }
     }
 
-    func applyWindowGeometry(miniPlayer: Bool) {
-        let targetSize = miniPlayer ? Self.miniPlayerWindowSize : Self.fullWindowSize
-        let minSize = miniPlayer ? Self.miniPlayerWindowSize : Self.fullWindowMinSize
+    func applyWindowGeometry(miniPlayer: Bool, karaoke: Bool = false) {
+        let targetSize: CGSize
+        let minSize: CGSize
+        if miniPlayer {
+            targetSize = karaoke ? Self.karaokeWindowSize : Self.miniPlayerWindowSize
+            minSize = targetSize
+        } else {
+            targetSize = Self.fullWindowSize
+            minSize = Self.fullWindowMinSize
+        }
+
         let scene = webView?.window?.windowScene
             ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         if let windowScene = scene {

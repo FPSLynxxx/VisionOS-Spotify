@@ -1,11 +1,11 @@
 /* ==========================================================================
-   VisionSpotify — Apple Music / visionOS Liquid Glass Redesign
-   - Ultra-low-opacity Liquid Glass (solid backgrounds stripped everywhere)
-   - Zero horizontal scrolling (responsive vertical grid wrapping)
-   - Apple visionOS typography, floating artwork, and clean spacing
+   VisionSpotify — Full Apple Music visionOS Spatial Redesign
+   - Native SwiftUI Left Tab Rail + Bottom Playback Dock replace web chrome
+   - Pure full-bleed spatial gallery canvas (zero horizontal scroll)
+   - Ultra-low-opacity Liquid Glass + SF Pro Display/Text
    ========================================================================== */
 
-/* 1. Hide web-only clutter, upsells, and legal footers */
+/* 1. Hide web-only clutter, upsells, legal footers, and redundant sidebars/topbars */
 a[href*="/download"],
 a[href*="/premium"],
 button[data-testid="upgrade-button"],
@@ -13,10 +13,43 @@ button[data-testid="upgrade-button"],
 [data-testid="upsell-banner"],
 [data-testid="download-app-banner"],
 [data-testid="footer-div"],
-[data-testid="global-nav-bar"] a[href*="/download"],
 .Root__top-container [aria-label="Install App"],
 .Root__top-container [aria-label="Explore Premium"],
-#onetrust-consent-sdk {
+#onetrust-consent-sdk,
+html[data-vision-glass="true"] .Root__nav-bar,
+html[data-vision-glass="true"] [data-testid="left-sidebar"],
+html[data-vision-glass="true"] .Root__right-sidebar,
+html[data-vision-glass="true"] [data-testid="right-sidebar"] {
+    display: none !important;
+}
+
+/* Visually hide Spotify's web bottom bar (keep mounted in DOM so MediaBridge reads live state & clicks!) */
+html[data-vision-glass="true"] .Root__now-playing-bar,
+html[data-vision-glass="true"] footer[data-testid="now-playing-bar"] {
+    position: fixed !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    width: 100vw !important;
+    height: 1px !important;
+    min-height: 0 !important;
+    max-height: 1px !important;
+    opacity: 0.001 !important;
+    pointer-events: none !important;
+    overflow: hidden !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+}
+
+/* Hide top bar nav buttons (native Left Rail handles Home/Library), keep Search input clean when on /search */
+html[data-vision-glass="true"] [data-testid="global-nav-bar"] {
+    background: transparent !important;
+    min-height: 0 !important;
+    padding: 12px 24px 4px 24px !important;
+}
+
+html[data-vision-glass="true"] [data-testid="home-button"],
+html[data-vision-glass="true"] [data-testid="global-nav-bar"] a[href="/"] {
     display: none !important;
 }
 
@@ -25,16 +58,9 @@ html[data-vision-glass="true"],
 html[data-vision-glass="true"] .encore-dark-theme,
 html[data-vision-glass="true"] .encore-base-set,
 html[data-vision-glass="true"] .encore-bright-accent-set {
-    --lg-pane: rgba(255, 255, 255, 0.055);
-    --lg-pane-elevated: rgba(255, 255, 255, 0.09);
-    --lg-hover: rgba(255, 255, 255, 0.13);
-    --lg-active: rgba(255, 255, 255, 0.18);
-    --lg-border: 1px solid rgba(255, 255, 255, 0.16);
     --lg-hairline: rgba(255, 255, 255, 0.09);
-    --lg-blur: blur(40px) saturate(185%) brightness(1.04);
     --lg-specular: inset 0 1px 0.5px rgba(255, 255, 255, 0.24);
 
-    /* Strip Spotify's solid dark theme background variables */
     --background-base: transparent !important;
     --background-highlight: rgba(255, 255, 255, 0.08) !important;
     --background-press: rgba(255, 255, 255, 0.14) !important;
@@ -45,8 +71,6 @@ html[data-vision-glass="true"] .encore-bright-accent-set {
     --background-tinted-highlight: rgba(255, 255, 255, 0.12) !important;
     --background-tinted-press: rgba(255, 255, 255, 0.16) !important;
     --background-unsafe-for-small-text-base: transparent !important;
-    --background-unsafe-for-small-text-highlight: rgba(255, 255, 255, 0.08) !important;
-    --background-unsafe-for-small-text-press: rgba(255, 255, 255, 0.12) !important;
     --text-base: rgba(255, 255, 255, 0.96) !important;
     --text-subdued: rgba(255, 255, 255, 0.66) !important;
     --essential-subdued: rgba(255, 255, 255, 0.52) !important;
@@ -54,7 +78,7 @@ html[data-vision-glass="true"] .encore-bright-accent-set {
     --encore-title-font-stack: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif !important;
 }
 
-/* 3. Zero Horizontal Scrolling + Fully Transparent Canvas */
+/* 3. Full-Bleed Single-Column Spatial Canvas (Zero Horizontal Scroll) */
 html[data-vision-glass="true"],
 html[data-vision-glass="true"] body,
 html[data-vision-glass="true"] #main,
@@ -70,12 +94,16 @@ html[data-vision-glass="true"] .Root__top-container {
 }
 
 html[data-vision-glass="true"] .Root__top-container {
-    padding: 10px !important;
-    gap: 10px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    grid-template-columns: 1fr !important;
+    grid-template-rows: auto 1fr !important;
+    padding: 0 !important;
+    gap: 0 !important;
     width: 100vw !important;
+    height: 100vh !important;
 }
 
-/* Force all inner layout wrappers to stay transparent and never overflow horizontally */
 html[data-vision-glass="true"] .Root__main-view,
 html[data-vision-glass="true"] .Root__main-view > div,
 html[data-vision-glass="true"] .Root__main-view main,
@@ -85,9 +113,6 @@ html[data-vision-glass="true"] .main-view-container__scroll-node-child,
 html[data-vision-glass="true"] [data-overlayscrollbars-viewport],
 html[data-vision-glass="true"] [data-testid="home-page"],
 html[data-vision-glass="true"] [data-testid="home-page"] > div,
-html[data-vision-glass="true"] [data-testid="left-sidebar"] > div,
-html[data-vision-glass="true"] [data-testid="your-library-section"],
-html[data-vision-glass="true"] [data-testid="now-playing-view"],
 html[data-vision-glass="true"] section {
     background: transparent !important;
     background-color: transparent !important;
@@ -97,54 +122,43 @@ html[data-vision-glass="true"] section {
     overflow-x: hidden !important;
 }
 
-/* 4. Apple Music visionOS Structural Panes (Low-Opacity Liquid Glass) */
-html[data-vision-glass="true"] .Root__nav-bar,
-html[data-vision-glass="true"] [data-testid="left-sidebar"] {
-    background: var(--lg-pane) !important;
-    -webkit-backdrop-filter: var(--lg-blur) !important;
-    backdrop-filter: var(--lg-blur) !important;
-    border: var(--lg-border) !important;
-    border-radius: 26px !important;
-    box-shadow: var(--lg-specular) !important;
-    max-width: 240px !important;
-    min-width: 0 !important;
-}
-
 html[data-vision-glass="true"] .Root__main-view {
-    background: var(--lg-pane) !important;
-    -webkit-backdrop-filter: var(--lg-blur) !important;
-    backdrop-filter: var(--lg-blur) !important;
-    border: var(--lg-border) !important;
-    border-radius: 26px !important;
-    box-shadow: var(--lg-specular) !important;
+    flex: 1 1 auto !important;
+    border-radius: 0 !important;
+    border: none !important;
+    padding: 8px 24px 24px 24px !important;
     overflow-y: auto !important;
-    overflow-x: hidden !important;
 }
 
-/* Hide right sidebar in standard view to prevent horizontal cramping (Mini Player handles Now Playing) */
-html[data-vision-glass="true"] .Root__right-sidebar,
-html[data-vision-glass="true"] [data-testid="right-sidebar"] {
-    display: none !important;
+/* 4. Instant Tap Response (No 300ms Delay, No Hover Hit-Box Shift) */
+html[data-vision-glass="true"] button,
+html[data-vision-glass="true"] a,
+html[data-vision-glass="true"] [role="button"],
+html[data-vision-glass="true"] [data-testid="tracklist-row"],
+html[data-vision-glass="true"] [data-testid="shortcut"],
+html[data-vision-glass="true"] [data-testid="card-click-handler"] {
+    touch-action: manipulation !important;
+    -webkit-tap-highlight-color: transparent !important;
 }
 
-/* 5. Apple Typography Hierarchy */
-html[data-vision-glass="true"] h1,
-html[data-vision-glass="true"] h2 {
+/* 5. Apple Music visionOS Section Headers */
+html[data-vision-glass="true"] h1 {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif !important;
+    font-size: 34px !important;
     letter-spacing: -0.025em !important;
     font-weight: 700 !important;
     color: rgba(255, 255, 255, 0.96) !important;
 }
 
-/* 6. Top Bar & Apple-Style Liquid Glass Search Pill */
-html[data-vision-glass="true"] [data-testid="global-nav-bar"],
-html[data-vision-glass="true"] header[data-testid="topbar"] {
-    background: transparent !important;
-    background-color: transparent !important;
-    padding-left: 8px !important;
-    padding-right: 8px !important;
+html[data-vision-glass="true"] h2 {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif !important;
+    font-size: 24px !important;
+    letter-spacing: -0.02em !important;
+    font-weight: 700 !important;
+    color: rgba(255, 255, 255, 0.94) !important;
 }
 
+/* 6. Liquid Glass Search Pill */
 html[data-vision-glass="true"] [data-testid="search-input"],
 html[data-vision-glass="true"] form[role="search"] {
     background: rgba(255, 255, 255, 0.08) !important;
@@ -162,38 +176,15 @@ html[data-vision-glass="true"] form[role="search"]:focus-within {
     border-color: rgba(255, 255, 255, 0.36) !important;
 }
 
-html[data-vision-glass="true"] [data-testid="global-nav-bar"] button,
-html[data-vision-glass="true"] [data-testid="home-button"] {
-    background: rgba(255, 255, 255, 0.07) !important;
-    border: 1px solid rgba(255, 255, 255, 0.14) !important;
-    transition: background 0.15s ease !important;
-}
-
-html[data-vision-glass="true"] [data-testid="global-nav-bar"] button:hover,
-html[data-vision-glass="true"] [data-testid="home-button"]:hover {
-    background: rgba(255, 255, 255, 0.18) !important;
-}
-
-/* Instant tap response on visionOS WebKit (no 300ms delay, no hover hit-box shift) */
-html[data-vision-glass="true"] button,
-html[data-vision-glass="true"] a,
-html[data-vision-glass="true"] [role="button"],
-html[data-vision-glass="true"] [data-testid="tracklist-row"],
-html[data-vision-glass="true"] [data-testid="shortcut"],
-html[data-vision-glass="true"] [data-testid="card-click-handler"] {
-    touch-action: manipulation !important;
-    -webkit-tap-highlight-color: transparent !important;
-}
-
 /* 7. Filter Chips — Apple Segmented Pill Style */
 html[data-vision-glass="true"] button[role="checkbox"],
 html[data-vision-glass="true"] button[role="tab"],
 html[data-vision-glass="true"] [data-testid="chip"] {
-    background: rgba(255, 255, 255, 0.07) !important;
+    background: rgba(255, 255, 255, 0.08) !important;
     border: 1px solid rgba(255, 255, 255, 0.14) !important;
     border-radius: 9999px !important;
     color: rgba(255, 255, 255, 0.90) !important;
-    transition: all 0.18s ease !important;
+    padding: 6px 16px !important;
 }
 
 html[data-vision-glass="true"] button[role="checkbox"][aria-checked="true"],
@@ -203,12 +194,12 @@ html[data-vision-glass="true"] button[role="tab"][aria-selected="true"] {
     border-color: transparent !important;
 }
 
-/* 8. Responsive Vertical-Wrapping Grids (ZERO Horizontal Scroll!) */
+/* 8. Airy Apple Music Spatial Artwork Grids (Zero Horizontal Scroll) */
 html[data-vision-glass="true"] [data-testid="grid-container"],
 html[data-vision-glass="true"] [data-testid="component-shelf"] > div:last-child {
     display: grid !important;
-    grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)) !important;
-    gap: 14px !important;
+    grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)) !important;
+    gap: 18px !important;
     overflow-x: hidden !important;
     overflow-y: visible !important;
     width: 100% !important;
@@ -216,14 +207,14 @@ html[data-vision-glass="true"] [data-testid="component-shelf"] > div:last-child 
     min-width: 0 !important;
 }
 
-/* 9. Apple Music Style Floating Artwork Cards (No Heavy Gray Boxes) */
+/* Floating Artwork Cards — No Heavy Boxes */
 html[data-vision-glass="true"] [data-testid="card-click-handler"],
 html[data-vision-glass="true"] [data-testid="herocard-click-handler"],
 html[data-vision-glass="true"] .Card {
     background: transparent !important;
     border: 1px solid transparent !important;
-    border-radius: 18px !important;
-    padding: 8px !important;
+    border-radius: 20px !important;
+    padding: 10px !important;
     transition: background 0.15s ease, border-color 0.15s ease !important;
 }
 
@@ -234,70 +225,44 @@ html[data-vision-glass="true"] .Card:hover {
     border-color: rgba(255, 255, 255, 0.20) !important;
 }
 
-/* Home Shortcut Pills (Low-Opacity Glass) */
+/* Home Top Shortcut Pills */
 html[data-vision-glass="true"] [data-testid="shortcut"] {
-    background: rgba(255, 255, 255, 0.07) !important;
+    background: rgba(255, 255, 255, 0.08) !important;
     border: 1px solid rgba(255, 255, 255, 0.14) !important;
-    border-radius: 16px !important;
+    border-radius: 18px !important;
     box-shadow: var(--lg-specular) !important;
     transition: background 0.15s ease !important;
 }
 
 html[data-vision-glass="true"] [data-testid="shortcut"]:hover {
-    background: rgba(255, 255, 255, 0.15) !important;
+    background: rgba(255, 255, 255, 0.16) !important;
 }
 
-/* Apple Music Rounded Album Artwork */
+/* Crisp Rounded Apple Music Album Artwork */
 html[data-vision-glass="true"] [data-testid="card-image"],
 html[data-vision-glass="true"] [data-testid="cover-art-image"] {
-    border-radius: 14px !important;
-    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.26) !important;
+    border-radius: 16px !important;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28) !important;
 }
 
-/* 10. Apple Music Style Track Rows */
+/* 9. Apple Music Style Track Rows */
 html[data-vision-glass="true"] [data-testid="tracklist-row"] {
     background: transparent !important;
-    border-radius: 12px !important;
-    min-height: 54px !important;
+    border-radius: 14px !important;
+    min-height: 58px !important;
     border-bottom: 1px solid var(--lg-hairline) !important;
     transition: background 0.15s ease !important;
 }
 
 html[data-vision-glass="true"] [data-testid="tracklist-row"]:hover {
-    background: rgba(255, 255, 255, 0.09) !important;
-}
-
-html[data-vision-glass="true"] [data-testid="left-sidebar"] [role="listitem"] > div,
-html[data-vision-glass="true"] [data-testid="rootlist-item"] {
-    background: transparent !important;
-    border-radius: 12px !important;
-    transition: background 0.15s ease !important;
-}
-
-html[data-vision-glass="true"] [data-testid="left-sidebar"] [role="listitem"] > div:hover,
-html[data-vision-glass="true"] [data-testid="rootlist-item"]:hover {
     background: rgba(255, 255, 255, 0.10) !important;
 }
 
-/* 11. Floating Low-Opacity Liquid Glass Bottom Dock */
-html[data-vision-glass="true"] .Root__now-playing-bar,
-html[data-vision-glass="true"] footer[data-testid="now-playing-bar"] {
-    background: rgba(255, 255, 255, 0.065) !important;
-    -webkit-backdrop-filter: blur(44px) saturate(195%) !important;
-    backdrop-filter: blur(44px) saturate(195%) !important;
-    border: 1px solid rgba(255, 255, 255, 0.18) !important;
-    border-radius: 24px !important;
-    box-shadow: var(--lg-specular), 0 12px 32px rgba(0, 0, 0, 0.22) !important;
-    padding: 4px 12px !important;
-    max-width: 100% !important;
-    overflow: hidden !important;
-}
-
-/* 12. Context Menus & Popovers */
+/* 10. Context Menus & Popovers */
 html[data-vision-glass="true"] [data-testid="context-menu"],
 html[data-vision-glass="true"] ul[role="menu"],
 html[data-vision-glass="true"] [role="dialog"] {
-    background: rgba(24, 28, 36, 0.56) !important;
+    background: rgba(24, 28, 36, 0.62) !important;
     -webkit-backdrop-filter: blur(40px) saturate(190%) !important;
     backdrop-filter: blur(40px) saturate(190%) !important;
     border: 1px solid rgba(255, 255, 255, 0.20) !important;
@@ -305,7 +270,7 @@ html[data-vision-glass="true"] [role="dialog"] {
     box-shadow: var(--lg-specular), 0 18px 42px rgba(0, 0, 0, 0.35) !important;
 }
 
-/* 13. Subtle visionOS Scrollbars */
+/* 11. Subtle visionOS Scrollbars */
 html[data-vision-glass="true"] ::-webkit-scrollbar {
     width: 5px !important;
     height: 0px !important;
@@ -320,17 +285,7 @@ html[data-vision-glass="true"] ::-webkit-scrollbar-thumb {
     border-radius: 9999px !important;
 }
 
-/* 14. Ambient Lyrics Mode */
-html[data-vision-lyrics="true"] [data-testid="left-sidebar"],
-html[data-vision-lyrics="true"] [data-testid="right-sidebar"],
-html[data-vision-lyrics="true"] .Root__right-sidebar,
-html[data-vision-lyrics="true"] [data-testid="global-nav-bar"],
-html[data-vision-lyrics="true"] .Root__nav-bar,
-html[data-vision-lyrics="true"] .Root__top-bar {
+/* 12. Ambient Lyrics Mode */
+html[data-vision-lyrics="true"] [data-testid="global-nav-bar"] {
     display: none !important;
-}
-
-html[data-vision-lyrics="true"] .Root__top-container {
-    grid-template-columns: 1fr !important;
-    padding: 10px !important;
 }
