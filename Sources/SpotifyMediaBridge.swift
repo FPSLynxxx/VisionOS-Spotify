@@ -125,6 +125,8 @@ struct SpotifyPlaybackState: Equatable {
     var volume: Double = 0.75
     /// Spotify account display name (for "Made For <name>").
     var userName: String = ""
+    /// False while Spotify shows its logged-out page (Log in button present).
+    var isLoggedIn: Bool = true
     /// Current in-page route, e.g. "/playlist/37i9dQ…".
     var pagePath: String = ""
     /// Tracklist rows collected for `pagePath` (empty on non-tracklist pages).
@@ -400,6 +402,7 @@ final class SpotifyMediaBridge {
         let progress = (dict["progress"] as? Double) ?? 0.0
         let volume = (dict["volume"] as? Double) ?? 0.75
         let userName = (dict["userName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isLoggedIn = (dict["isLoggedIn"] as? Bool) ?? true
         let pagePath = (dict["pagePath"] as? String) ?? ""
         let tracks: [SpotifyTrack] = ((dict["tracks"] as? [[String: Any]]) ?? []).compactMap { row in
             guard let rowIndex = row["rowIndex"] as? Int,
@@ -432,6 +435,7 @@ final class SpotifyMediaBridge {
             progress: max(0.0, min(1.0, progress)),
             volume: max(0.0, min(1.0, volume)),
             userName: userName,
+            isLoggedIn: isLoggedIn,
             pagePath: pagePath,
             tracks: tracks
         )
@@ -822,9 +826,9 @@ final class SpotifyMediaBridge {
             const seenHrefs = new Set();
             const MIX_TITLE = /^(daily mix\\b|discover weekly$|release radar$|on repeat$|repeat rewind$|daylist\\b|daily drive$)|\\bmix$/i;
             const shelfTitle = (el) => {
-                const shelf = el.closest('section, [data-testid="component-shelf"]');
+                const shelf = el.closest('section');
                 if (!shelf) return '';
-                const heading = shelf.querySelector('h2, [data-testid="shelf-title"]');
+                const heading = shelf.querySelector('h2');
                 return ((shelf.getAttribute('aria-label') || '') + ' ' + (heading ? heading.textContent : '')).trim();
             };
             const classify = (title, shelf, isShortcut) => {
@@ -832,30 +836,56 @@ final class SpotifyMediaBridge {
                 if (/recently played|jump back in|recents/i.test(shelf) || isShortcut) return 'recent';
                 return 'other';
             };
+            const hrefFromUri = (uri) => {
+                const m = /^spotify:(playlist|album|artist|show|collection):(.+)$/.exec(uri);
+                return m ? '/' + m[1] + '/' + m[2] : '';
+            };
+            const textById = (id) => {
+                const el = document.getElementById(id);
+                return el ? el.textContent.trim() : '';
+            };
+            const pushItem = (item) => {
+                if (!item.href || !item.title || !item.artworkURL || seenHrefs.has(item.href)) return;
+                seenHrefs.add(item.href);
+                coverflowItems.push(item);
+            };
 
-            const cardNodes = document.querySelectorAll('[data-testid="card-click-handler"], [data-testid="shortcut"], [data-testid="herocard-click-handler"]');
-            for (const card of cardNodes) {
-                if (coverflowItems.length >= 80) break;
-                const container = card.closest('[role="group"], [data-testid="grid-container"] > div, li') || card.parentElement || card;
-                const link = container.querySelector('a[href*="/playlist/"], a[href*="/album/"], a[href*="/artist/"], a[href*="/collection/"]')
-                    || card.querySelector('a[href]');
-                const img = container.querySelector('img[src^="https://"]');
-                if (!link || !img) continue;
-                const href = link.getAttribute('href') || '';
-                if (!href || seenHrefs.has(href)) continue;
-                const titleEl = container.querySelector('a[title], p[data-encore-id="text"], [data-testid="card-title"]') || link;
-                const titleText = (titleEl.getAttribute('title') || titleEl.textContent || '').trim();
-                if (!titleText) continue;
-                seenHrefs.add(href);
-                const subEl = container.querySelector('div[data-encore-id="text"]:not(:first-child), span[data-encore-id="text"]');
-                const subtitleText = (subEl && subEl.textContent && subEl.textContent.trim() !== titleText) ? subEl.textContent.trim() : '';
-                coverflowItems.push({
-                    title: titleText,
-                    subtitle: subtitleText,
-                    artworkURL: img.getAttribute('src') || '',
-                    href: href,
-                    kind: classify(titleText, shelfTitle(container), card.getAttribute('data-testid') === 'shortcut')
+            // Home shelf cards: <div data-encore-id="card" aria-labelledby="card-title-spotify:playlist:ID-N">,
+            // title/subtitle in #card-title-… / #card-subtitle-… (verified on device, Dec 2026).
+            for (const card of document.querySelectorAll('[data-encore-id="card"][aria-labelledby^="card-title-spotify:"]')) {
+                if (coverflowItems.length >= 120) break;
+                const titleId = card.getAttribute('aria-labelledby');
+                const m = /^card-title-(spotify:[a-z]+:[^-\\s]+)(-\\d+)?$/.exec(titleId);
+                if (!m) continue;
+                const img = card.querySelector('img[src^="https://"]');
+                const cardTitle = textById(titleId);
+                pushItem({
+                    title: cardTitle,
+                    subtitle: textById(titleId.replace('card-title-', 'card-subtitle-')),
+                    artworkURL: img ? img.getAttribute('src') : '',
+                    href: hrefFromUri(m[1]),
+                    kind: classify(cardTitle, shelfTitle(card), false)
                 });
+            }
+
+            // Greeting shortcut grid ("Good afternoon"): Spotify's quick recents, linked artwork + title tiles.
+            const greeting = Array.from(document.querySelectorAll('section')).find(s => !s.getAttribute('data-testid')
+                && !s.querySelector('[data-encore-id="card"]')
+                && s.querySelector('a[href^="/playlist/"], a[href^="/album/"]'));
+            if (greeting) {
+                for (const tile of greeting.querySelectorAll('[draggable="true"]')) {
+                    const links = Array.from(tile.querySelectorAll('a[href^="/playlist/"], a[href^="/album/"], a[href^="/artist/"], a[href^="/collection/"]'));
+                    if (!links.length) continue;
+                    const tileTitle = links.map(a => a.textContent.trim()).find(Boolean) || '';
+                    const img = tile.querySelector('img[src^="https://"]');
+                    pushItem({
+                        title: tileTitle,
+                        subtitle: '',
+                        artworkURL: img ? img.getAttribute('src') : '',
+                        href: links[0].getAttribute('href'),
+                        kind: classify(tileTitle, '', true)
+                    });
+                }
             }
 
             // Your Library sidebar rows (always rendered): saved mixes plus a recents fallback.
@@ -881,8 +911,12 @@ final class SpotifyMediaBridge {
                 });
             }
 
-            const userWidget = document.querySelector('[data-testid="user-widget-link"], button[data-testid="user-widget-link"]');
-            const userName = userWidget ? (userWidget.getAttribute('aria-label') || '').trim() : '';
+            const userWidget = document.querySelector('[data-testid="user-widget-link"]');
+            const madeForShelf = Array.from(document.querySelectorAll('section[aria-label]'))
+                .map(s => /^made for\\s+(.+)$/i.exec(s.getAttribute('aria-label').trim()))
+                .find(Boolean);
+            const userName = ((userWidget && userWidget.getAttribute('aria-label')) || (madeForShelf ? madeForShelf[1] : '')).trim();
+            const isLoggedIn = !document.querySelector('[data-testid="login-button"]');
             const pagePath = window.location.pathname;
             const tracks = readTrackRows(pagePath);
 
@@ -891,7 +925,7 @@ final class SpotifyMediaBridge {
                 isPlaying, isShuffled, repeatMode, isLiked,
                 hasLyrics, lyricsLines, activeLyricIndex, coverflowItems,
                 positionText, durationText, progress, volume,
-                userName, pagePath, tracks
+                userName, isLoggedIn, pagePath, tracks
             };
             const serialized = JSON.stringify(payload);
             if (serialized === lastPayload) return;

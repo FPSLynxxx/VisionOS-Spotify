@@ -234,12 +234,12 @@ struct LibraryView: View {
         if filtered.isEmpty {
             VStack(spacing: 14) {
                 emptyState(
-                    model.librarySearch.isEmpty
-                        ? "Loading your mixes and recently played from Spotify…"
-                        : "No playlists match “\(model.librarySearch)”."
+                    !model.librarySearch.isEmpty ? "No playlists match “\(model.librarySearch)”."
+                        : model.playback.isLoggedIn ? "Loading your mixes and recently played from Spotify…"
+                        : "Sign in to Spotify to see your mixes and recently played."
                 )
-                if model.librarySearch.isEmpty {
-                    pillButton("Open Spotify Web Page (sign in)", systemImage: "globe", primary: false) {
+                if model.librarySearch.isEmpty && !model.playback.isLoggedIn {
+                    pillButton("Sign in on the Spotify page", systemImage: "globe", primary: false) {
                         model.toggleSpotifyWeb()
                     }
                 }
@@ -265,42 +265,41 @@ struct LibraryView: View {
         }
     }
 
+    /// Tap the tile to open its tracklist; the separate green button plays it directly.
+    /// (Two sibling hit targets, no Button nested inside another Button.)
     private func tile(_ item: CoverflowItem) -> some View {
-        Button {
-            model.openDetail(item)
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                artwork(url: item.artworkURL, systemIcon: nil, cornerRadius: 16)
-                    .aspectRatio(1, contentMode: .fit)
-                    .overlay(alignment: .bottomTrailing) {
-                        Button {
-                            model.play(item)
-                        } label: {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundStyle(.black)
-                                .frame(width: 48, height: 48)
-                                .background(Circle().fill(spotifyGreen))
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.lift)
-                        .padding(10)
-                    }
-                    .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
-                Text(item.title)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text(item.subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.white.opacity(0.66))
-                    .lineLimit(2, reservesSpace: true)
-            }
-            .padding(8)
-            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        VStack(alignment: .leading, spacing: 8) {
+            artwork(url: item.artworkURL, systemIcon: nil, cornerRadius: 16)
+                .aspectRatio(1, contentMode: .fit)
+            Text(item.title)
+                .font(.headline)
+                .lineLimit(1)
+            Text(item.subtitle)
+                .font(.subheadline)
+                .foregroundStyle(Color.white.opacity(0.66))
+                .lineLimit(2, reservesSpace: true)
         }
-        .buttonStyle(.plain)
+        .padding(8)
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .hoverEffect(.highlight)
+        .onTapGesture {
+            model.openDetail(item)
+        }
+        .overlay(alignment: .topTrailing) {
+            Button {
+                model.play(item)
+            } label: {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(.black)
+                    .frame(width: 48, height: 48)
+                    .background(Circle().fill(spotifyGreen))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .hoverEffect(.lift)
+            .padding(16)
+        }
     }
 
     // MARK: - Detail (tracklist)
@@ -403,28 +402,33 @@ struct LibraryView: View {
 
     // MARK: - Shared
 
+    /// The gradient shape owns the layout size; the image is only an overlay, so a large artwork
+    /// download can never change the tile/row size.
     private func artwork(url: String?, systemIcon: String?, cornerRadius: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        return ZStack {
-            shape.fill(LinearGradient(
+        return shape
+            .fill(LinearGradient(
                 colors: [spotifyGreen.opacity(0.55), Color.black.opacity(0.35)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             ))
-            if let systemIcon {
-                Image(systemName: systemIcon)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            if let url, let imageURL = URL(string: url), !url.isEmpty {
-                AsyncImage(url: imageURL) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Color.clear
+            .overlay {
+                if let systemIcon {
+                    Image(systemName: systemIcon)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
                 }
             }
-        }
-        .clipShape(shape)
+            .overlay {
+                if let url, !url.isEmpty, let imageURL = URL(string: url) {
+                    AsyncImage(url: imageURL) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Color.clear
+                    }
+                }
+            }
+            .clipShape(shape)
     }
 
     private func pillButton(_ title: String, systemImage: String, primary: Bool, action: @escaping () -> Void) -> some View {
