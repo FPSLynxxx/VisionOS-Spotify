@@ -362,26 +362,29 @@ final class SpotifyMediaBridge {
         case true?:
             js = """
             (function() {
+                \(Self.clickHelperJS)
                 const btn = document.querySelector('button[data-testid="control-button-playpause"]');
                 if (!btn) return;
                 const label = (btn.getAttribute('aria-label') || '').toLowerCase();
-                if (label.includes('play')) btn.click();
+                if (label.includes('play')) __visionClick(btn);
             })();
             """
         case false?:
             js = """
             (function() {
+                \(Self.clickHelperJS)
                 const btn = document.querySelector('button[data-testid="control-button-playpause"]');
                 if (!btn) return;
                 const label = (btn.getAttribute('aria-label') || '').toLowerCase();
-                if (label.includes('pause')) btn.click();
+                if (label.includes('pause')) __visionClick(btn);
             })();
             """
         case nil:
             js = """
             (function() {
+                \(Self.clickHelperJS)
                 const btn = document.querySelector('button[data-testid="control-button-playpause"]');
-                if (btn) btn.click();
+                __visionClick(btn);
             })();
             """
         }

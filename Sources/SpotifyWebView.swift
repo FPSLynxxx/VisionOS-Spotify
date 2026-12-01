@@ -217,7 +217,7 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     func resetZoom() {
-        pageZoom = 1.1
+        pageZoom = 1.0
     }
 
     var zoomPercentageText: String {
@@ -343,6 +343,7 @@ final class SpotifyWebViewModel: ObservableObject {
                 self?.artworkImage = nil
                 self?.playback = SpotifyPlaybackState()
                 self?.isLyricsMode = false
+                self?.isKaraokeMode = false
                 if self?.isMiniPlayer == true {
                     self?.isMiniPlayer = false
                     self?.applyWindowGeometry(miniPlayer: false)
@@ -459,6 +460,10 @@ struct SpotifyWebView: UIViewRepresentable {
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
+        webView.scrollView.bounces = false
+        webView.scrollView.alwaysBounceVertical = false
+        webView.scrollView.alwaysBounceHorizontal = false
+        webView.scrollView.showsHorizontalScrollIndicator = false
 
         context.coordinator.observeTitle(of: webView)
         model.webView = webView
@@ -474,6 +479,7 @@ struct SpotifyWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         private let model: SpotifyWebViewModel
         private var titleObservation: NSKeyValueObservation?
+        private var urlObservation: NSKeyValueObservation?
 
         init(model: SpotifyWebViewModel) {
             self.model = model
@@ -492,6 +498,16 @@ struct SpotifyWebView: UIViewRepresentable {
                 let newTitle = view.title
                 Task { @MainActor in
                     self?.model.updateNowPlaying(from: newTitle)
+                }
+            }
+            urlObservation = webView.observe(\.url, options: [.new]) { [weak self] view, _ in
+                let newURL = view.url
+                let canBack = view.canGoBack
+                let canForward = view.canGoForward
+                Task { @MainActor in
+                    self?.model.canGoBack = canBack
+                    self?.model.canGoForward = canForward
+                    self?.model.rememberURL(newURL)
                 }
             }
         }

@@ -77,6 +77,10 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path $SignedIpa)) {
     exit 1
 }
 
+Write-Log "Closing running VisionSpotify process on Vision Pro (keeps login & data)..."
+$null = & pymobiledevice3 developer dvt pkill VisionSpotify --remotepairing 2>&1
+Start-Sleep -Seconds 1
+
 Write-Log "Pushing $SignedIpa to Vision Pro over Wi-Fi..."
 $installOut = & pymobiledevice3 apps install --remotepairing $SignedIpa 2>&1
 if ($LASTEXITCODE -ne 0) {
