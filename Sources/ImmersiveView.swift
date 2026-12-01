@@ -12,6 +12,11 @@ struct ImmersiveView: View {
     @State private var scene = ImmersiveScene()
     @State private var updateSubscription: EventSubscription?
     @State private var ringDragStart: Float?
+    /// What the current drag on a ring card is doing; decided by its first few centimetres of travel.
+    @State private var dragMode: DragMode = .undecided
+    @State private var dragStartHand: SIMD3<Float>?
+
+    private enum DragMode { case undecided, spin, grab }
 
     private static let ringItemLimit = 40
 
@@ -39,23 +44,56 @@ struct ImmersiveView: View {
             SpatialTapGesture()
                 .targetedToAnyEntity()
                 .onEnded { value in
-                    guard let key = scene.ringKey(for: value.entity),
-                          let context = model.ringContext,
-                          let track = context.tracks.first(where: { Self.ringKey(context, $0) == key }) else { return }
-                    model.playRingTrack(track)
+                    if let key = scene.ringKey(for: value.entity) { playRingKey(key) }
                 }
         )
         .gesture(
             DragGesture()
                 .targetedToAnyEntity()
                 .onChanged { value in
-                    guard scene.isRingEntity(value.entity) else { return }
-                    let start = ringDragStart ?? scene.ringAngle
-                    ringDragStart = start
-                    // Gentle, and the ring turns opposite to the hand: ~1 card per 50 cm of hand travel.
-                    scene.ringAngle = start - Float(value.translation3D.x) * 0.0009
+                    let hand = value.convert(value.location3D, from: .local, to: .scene)
+                    if dragMode == .undecided {
+                        guard scene.isRingEntity(value.entity) else { return }
+                        let start = dragStartHand ?? hand
+                        dragStartHand = start
+                        let delta = hand - start
+                        guard simd_length(delta) > 0.03 else { return }
+                        // Pulling toward you (the ring centre) grabs the song; sideways spins the ring.
+                        let inward = simd_length(SIMD2(start.x, start.z)) - simd_length(SIMD2(hand.x, hand.z))
+                        let sideways = simd_length(SIMD2(delta.x, delta.z)) - abs(inward)
+                        if inward > 0.02 && inward > sideways {
+                            dragMode = .grab
+                            scene.beginGrab(value.entity, hand: start)
+                        } else {
+                            dragMode = .spin
+                        }
+                    }
+                    switch dragMode {
+                    case .grab:
+                        scene.moveGrab(hand: hand)
+                    case .spin:
+                        let start = ringDragStart ?? scene.ringAngle
+                        ringDragStart = start
+                        // Gentle, and the ring turns opposite to the hand: ~1 card per 50 cm of hand travel.
+                        scene.ringAngle = start - Float(value.translation3D.x) * 0.0009
+                    case .undecided:
+                        break
+                    }
                 }
-                .onEnded { _ in
+                .onEnded { value in
+                    if dragMode == .grab {
+                        let hand = value.convert(value.location3D, from: .local, to: .scene)
+                        let predicted = value.convert(value.predictedEndLocation3D, from: .local, to: .scene)
+                        if let key = scene.endGrab(hand: hand, predictedEnd: predicted) {
+                            Task {
+                                // Let the card land on the marker before the song changes.
+                                try? await Task.sleep(for: .milliseconds(350))
+                                playRingKey(key)
+                            }
+                        }
+                    }
+                    dragMode = .undecided
+                    dragStartHand = nil
                     ringDragStart = nil
                 }
         )
@@ -64,6 +102,7 @@ struct ImmersiveView: View {
             model.debugLog("Immersive space appeared; \(scene.visualizerStatus)")
             model.isImmersiveOpen = true
             scene.updateRing(entries: Self.ringEntries(model.ringContext))
+            scene.focusSong(title: model.playback.title)
             scene.updateArtwork(model.artworkImage)
         }
         .onDisappear {
@@ -73,6 +112,9 @@ struct ImmersiveView: View {
         }
         .onChange(of: model.ringContext) { _, context in
             scene.updateRing(entries: Self.ringEntries(context))
+        }
+        .onChange(of: model.playback.title) { _, title in
+            scene.focusSong(title: title)
         }
         .onChange(of: model.artworkImage) { _, image in
             scene.updateArtwork(image)
@@ -107,6 +149,12 @@ struct ImmersiveView: View {
             }
             try? await Task.sleep(for: .milliseconds(100))
         }
+    }
+
+    private func playRingKey(_ key: String) {
+        guard let context = model.ringContext,
+              let track = context.tracks.first(where: { Self.ringKey(context, $0) == key }) else { return }
+        model.playRingTrack(track)
     }
 
     private static func ringKey(_ context: SpotifyWebViewModel.RingContext, _ track: SpotifyTrack) -> String {
@@ -215,7 +263,35 @@ final class ImmersiveScene {
     private let ringRoot = Entity()
     private let stage = Entity()
     private let visualizerAnchor = Entity()
+    /// Environment: `sky` shows the current palette; `incomingSky` (just inside it) fades the next
+    /// song's palette in, then hands its material over. `skyRoot` carries the Digital Crown opacity.
+    private let skyRoot = Entity()
     private let sky: ModelEntity
+    private let incomingSky: ModelEntity
+    private var skyFadeProgress: Float?
+    private static let skyFadeDuration: Float = 1.8
+    /// Glowing frame behind the playing song's card.
+    private let ringIndicator: ModelEntity
+    private var ringEntries: [RingEntry] = []
+    private var focusedKey: String?
+    private var focusedTitle = ""
+    private var time: Float = 0
+    /// Card keys in their current ring order (tossing a song reorders it); built cards match these.
+    private var builtKeys: [String] = []
+    private var ringRadius: Float = 1.9
+
+    // Grab and toss
+    private var grabbedKey: String?
+    private var grabOffset: SIMD3<Float> = .zero
+    private var holdAnchor: SIMD3<Float> = .zero
+    private var holdStart: Float = 0
+    private var isArmed = false
+    /// Outline left in the ring where the held card belongs.
+    private let slotOutline = Entity()
+    /// Glow behind a held card once it has been held still long enough to throw.
+    private let armedGlow: ModelEntity
+    private static let holdToArm: Float = 1.0
+    private static let slideDuration: TimeInterval = 0.3
     private var visualizer: SpectrumRingsVisualizer?
     private var cardsByKey: [String: ModelEntity] = [:]
     private var textureCache: [String: TextureResource] = [:]
@@ -245,16 +321,48 @@ final class ImmersiveScene {
     }
 
     init() {
-        // Inverted sphere: the artwork-coloured environment the Digital Crown fades in.
+        // Inverted spheres: the artwork-coloured environment the Digital Crown fades in.
         var skyMaterial = UnlitMaterial(color: UIColor(red: 0.10, green: 0.12, blue: 0.22, alpha: 1))
         skyMaterial.faceCulling = .front
         sky = ModelEntity(mesh: .generateSphere(radius: 40), materials: [skyMaterial])
-        sky.components.set(OpacityComponent(opacity: 1))
+        incomingSky = ModelEntity(mesh: .generateSphere(radius: 39), materials: [skyMaterial])
+        incomingSky.components.set(OpacityComponent(opacity: 0))
         artworkPlane = ModelEntity(
             mesh: .generatePlane(width: 1.3, height: 1.3, cornerRadius: 0.06),
             materials: [UnlitMaterial(color: UIColor(white: 0.15, alpha: 1))]
         )
-        root.addChild(sky)
+        var indicatorMaterial = UnlitMaterial(color: UIColor(red: 0.114, green: 0.725, blue: 0.329, alpha: 1))
+        indicatorMaterial.blending = .transparent(opacity: 1)
+        ringIndicator = ModelEntity(
+            mesh: .generatePlane(width: Self.cardSize + 0.05, height: Self.cardSize + 0.05, cornerRadius: 0.04),
+            materials: [indicatorMaterial]
+        )
+        ringIndicator.position = [0, 0, -0.004]
+
+        var glowMaterial = UnlitMaterial(color: UIColor(white: 1, alpha: 1))
+        glowMaterial.blending = .transparent(opacity: 0.75)
+        armedGlow = ModelEntity(
+            mesh: .generatePlane(width: Self.cardSize + 0.08, height: Self.cardSize + 0.08, cornerRadius: 0.05),
+            materials: [glowMaterial]
+        )
+        armedGlow.position = [0, 0, -0.006]
+
+        var outlineMaterial = UnlitMaterial(color: .white)
+        outlineMaterial.blending = .transparent(opacity: 0.7)
+        let span = Self.cardSize + 0.03, bar: Float = 0.008
+        for (size, offset) in [
+            (SIMD3<Float>(span, bar, 0.002), SIMD3<Float>(0, span / 2, 0)),
+            (SIMD3<Float>(span, bar, 0.002), SIMD3<Float>(0, -span / 2, 0)),
+            (SIMD3<Float>(bar, span, 0.002), SIMD3<Float>(span / 2, 0, 0)),
+            (SIMD3<Float>(bar, span, 0.002), SIMD3<Float>(-span / 2, 0, 0))
+        ] {
+            let edge = ModelEntity(mesh: .generateBox(size: size), materials: [outlineMaterial])
+            edge.position = offset
+            slotOutline.addChild(edge)
+        }
+        skyRoot.addChild(sky)
+        skyRoot.addChild(incomingSky)
+        root.addChild(skyRoot)
 
         root.addChild(ringRoot)
 
@@ -284,12 +392,12 @@ final class ImmersiveScene {
     func layout(eyeHeight: Float) {
         self.eyeHeight = eyeHeight
         ringRoot.position = [0, eyeHeight - Self.cardSize / 2, 0]
-        panel?.position = [0, eyeHeight - Self.panelHeight / 2, -1.35]
+        panel?.position = [0, eyeHeight - Self.cardSize - 0.1 - Self.panelHeight / 2, -1.35]
         stage.position = [0, eyeHeight + 0.35, -2.8]
     }
 
     func setImmersionAmount(_ amount: Double) {
-        sky.components.set(OpacityComponent(opacity: Float(min(max(amount, 0), 1))))
+        skyRoot.components.set(OpacityComponent(opacity: Float(min(max(amount, 0), 1))))
     }
 
     func setVisible(ring: Bool, stage showStage: Bool, visualizer showVisualizer: Bool) {
@@ -306,9 +414,25 @@ final class ImmersiveScene {
         if visualizerAnchor.isEnabled {
             visualizer?.update(deltaTime: deltaTime, isPlaying: isPlaying)
         }
-        // Ease the ring toward the dragged angle so it glides instead of snapping.
-        displayedRingAngle += (ringAngle - displayedRingAngle) * min(1, deltaTime * 10)
+        time += deltaTime
+        // Ease the ring toward its target angle so it glides instead of snapping.
+        displayedRingAngle += (ringAngle - displayedRingAngle) * min(1, deltaTime * 6)
         ringRoot.orientation = simd_quatf(angle: displayedRingAngle, axis: [0, 1, 0])
+        ringIndicator.components.set(OpacityComponent(opacity: 0.55 + 0.35 * sin(time * 3)))
+        armHeldCardIfReady()
+
+        if var progress = skyFadeProgress {
+            progress = min(1, progress + deltaTime / Self.skyFadeDuration)
+            let eased = progress * progress * (3 - 2 * progress)
+            incomingSky.components.set(OpacityComponent(opacity: eased))
+            if progress >= 1 {
+                sky.model?.materials = incomingSky.model?.materials ?? []
+                incomingSky.components.set(OpacityComponent(opacity: 0))
+                skyFadeProgress = nil
+            } else {
+                skyFadeProgress = progress
+            }
+        }
     }
 
     // MARK: Ring
@@ -323,21 +447,145 @@ final class ImmersiveScene {
 
     func updateRing(entries: [RingEntry]) {
         let keys = entries.map(\.key)
-        guard keys != ringRoot.children.map(\.name) else { return }
+        guard keys != builtKeys, Set(keys) != Set(builtKeys) else { return }
 
         for child in Array(ringRoot.children) { child.removeFromParent() }
+        if let key = grabbedKey { cardsByKey[key]?.removeFromParent() }
+        grabbedKey = nil
+        isArmed = false
         cardsByKey = cardsByKey.filter { keys.contains($0.key) }
-        let count = max(entries.count, 1)
-        let radius = max(Self.minRingRadius, Float(count) * Self.cardPitch / (2 * .pi))
-        for (index, entry) in entries.enumerated() {
+        ringEntries = entries
+        builtKeys = keys
+        focusedKey = nil
+        ringRadius = max(Self.minRingRadius, Float(max(entries.count, 1)) * Self.cardPitch / (2 * .pi))
+        for entry in entries {
             let card = cardsByKey[entry.key] ?? makeCard(for: entry)
             cardsByKey[entry.key] = card
-            let angle = Float(index) / Float(count) * 2 * .pi
-            card.position = [sin(angle) * radius, 0, -cos(angle) * radius]
-            // Face the centre, tilted back slightly since the card centres sit just below the eyes.
-            card.orientation = simd_quatf(angle: -angle, axis: [0, 1, 0]) * simd_quatf(angle: -0.08, axis: [1, 0, 0])
             ringRoot.addChild(card)
         }
+        layoutCards(animated: false)
+        focusSong(title: focusedTitle)
+    }
+
+    private static func cardAngle(index: Int, count: Int) -> Float {
+        Float(index) / Float(max(count, 1)) * 2 * .pi
+    }
+
+    /// Slot of card `index`, in ring coordinates: facing the centre, tilted back slightly.
+    private func slotTransform(index: Int, scale: Float) -> Transform {
+        let angle = Self.cardAngle(index: index, count: ringEntries.count)
+        return Transform(
+            scale: SIMD3(repeating: scale),
+            rotation: simd_quatf(angle: -angle, axis: [0, 1, 0]) * simd_quatf(angle: -0.08, axis: [1, 0, 0]),
+            translation: [sin(angle) * ringRadius, 0, -cos(angle) * ringRadius]
+        )
+    }
+
+    private func layoutCards(animated: Bool) {
+        for (index, entry) in ringEntries.enumerated() {
+            guard let card = cardsByKey[entry.key], card.parent === ringRoot else { continue }
+            let slot = slotTransform(index: index, scale: entry.key == focusedKey ? 1.1 : 1)
+            if animated {
+                card.move(to: slot, relativeTo: ringRoot, duration: Self.slideDuration, timingFunction: .easeInOut)
+            } else {
+                card.transform = slot
+            }
+        }
+    }
+
+    /// Ring slot currently straight ahead (where the playing-song marker sits).
+    private var frontIndex: Int {
+        let count = max(ringEntries.count, 1)
+        let step = 2 * Float.pi / Float(count)
+        let index = Int((ringAngle / step).rounded()) % count
+        return index < 0 ? index + count : index
+    }
+
+    /// Turn the ring so the playing song's card is straight ahead, enlarge it and frame it.
+    func focusSong(title: String) {
+        focusedTitle = title
+        guard let index = ringEntries.firstIndex(where: { $0.title == title }) else {
+            ringIndicator.removeFromParent()
+            return
+        }
+        let entry = ringEntries[index]
+        guard entry.key != focusedKey, let card = cardsByKey[entry.key] else { return }
+        if let previous = focusedKey.flatMap({ cardsByKey[$0] }), previous.parent === ringRoot { previous.scale = .one }
+        focusedKey = entry.key
+        if card.parent === ringRoot { card.scale = SIMD3(repeating: 1.1) }
+        card.addChild(ringIndicator)
+
+        // Rotating the ring by θ brings the card at angle a to a − θ, so θ = a (nearest turn).
+        let target = Self.cardAngle(index: index, count: ringEntries.count)
+        let turns = ((ringAngle - target) / (2 * .pi)).rounded()
+        ringAngle = target + turns * 2 * .pi
+    }
+
+    // MARK: Grab, hold, toss
+
+    /// Lift a card out of the ring to follow the hand, leaving an outline in its slot.
+    func beginGrab(_ entity: Entity, hand: SIMD3<Float>) {
+        guard grabbedKey == nil, let key = ringKey(for: entity), let card = cardsByKey[key] else { return }
+        grabbedKey = key
+        slotOutline.transform = Transform(rotation: card.orientation, translation: card.position)
+        ringRoot.addChild(slotOutline)
+        card.setParent(root, preservingWorldTransform: true)
+        card.scale = SIMD3(repeating: 1.15)
+        grabOffset = card.position - hand
+        holdAnchor = hand
+        holdStart = time
+        isArmed = false
+    }
+
+    func moveGrab(hand: SIMD3<Float>) {
+        guard let key = grabbedKey, let card = cardsByKey[key] else { return }
+        let position = hand + grabOffset
+        card.position = position
+        // Keep the held card facing the user.
+        card.orientation = simd_quatf(angle: atan2(-position.x, -position.z), axis: [0, 1, 0])
+        if !isArmed && simd_distance(hand, holdAnchor) > 0.06 {
+            holdAnchor = hand
+            holdStart = time
+        }
+    }
+
+    /// Pulled at least 35 cm out of the ring and held still for a second: ready to throw.
+    private func armHeldCardIfReady() {
+        guard let key = grabbedKey, !isArmed, let card = cardsByKey[key],
+              time - holdStart >= Self.holdToArm,
+              simd_length(SIMD2(card.position.x, card.position.z)) < ringRadius - 0.35 else { return }
+        isArmed = true
+        card.scale = SIMD3(repeating: 1.3)
+        card.addChild(armedGlow)
+    }
+
+    /// Release the held card. Thrown toward the marker while armed, it takes the front slot (the ring
+    /// slides over by one to make room) and its key is returned to play; otherwise it returns home.
+    func endGrab(hand: SIMD3<Float>, predictedEnd: SIMD3<Float>) -> String? {
+        guard let key = grabbedKey, let card = cardsByKey[key] else { return nil }
+        grabbedKey = nil
+        slotOutline.removeFromParent()
+        armedGlow.removeFromParent()
+
+        let marker = ringRoot.position + SIMD3<Float>(0, 0, -ringRadius)
+        let throwVector = predictedEnd - hand
+        let toMarker = marker - card.position
+        let tossed = isArmed
+            && simd_length(throwVector) > 0.15
+            && simd_dot(simd_normalize(throwVector), simd_normalize(toMarker)) > 0.6
+        isArmed = false
+
+        card.setParent(ringRoot, preservingWorldTransform: true)
+        if tossed, let from = ringEntries.firstIndex(where: { $0.key == key }) {
+            let front = frontIndex
+            let entry = ringEntries.remove(at: from)
+            ringEntries.insert(entry, at: min(front, ringEntries.count))
+            let step = 2 * Float.pi / Float(max(ringEntries.count, 1))
+            let turns = ((ringAngle - Float(front) * step) / (2 * .pi)).rounded()
+            ringAngle = Float(front) * step + turns * 2 * .pi
+        }
+        layoutCards(animated: true)
+        return tossed ? key : nil
     }
 
     private func makeCard(for entry: RingEntry) -> ModelEntity {
@@ -393,7 +641,10 @@ final class ImmersiveScene {
             var skyMaterial = UnlitMaterial()
             skyMaterial.color = .init(tint: .white, texture: .init(texture))
             skyMaterial.faceCulling = .front
-            sky.model?.materials = [skyMaterial]
+            // Cross-fade from the current palette to the new song's.
+            incomingSky.model?.materials = [skyMaterial]
+            incomingSky.components.set(OpacityComponent(opacity: 0))
+            skyFadeProgress = 0
         }
 
         Task {
