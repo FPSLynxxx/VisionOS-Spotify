@@ -1,0 +1,24 @@
+name: VisionSpotify
+options:
+  bundleIdPrefix: com.local.visionspotify
+  deploymentTarget:
+    visionOS: "2.0"
+
+targets:
+  VisionSpotify:
+    type: application
+    platform: visionOS
+    sources:
+      - path: Sources
+    info:
+      path: Resources/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.local.visionspotify.app
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "7"
+        SDKROOT: xros
+        SUPPORTED_PLATFORMS: "xros xrsimulator"
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
