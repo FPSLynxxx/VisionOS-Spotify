@@ -2,12 +2,107 @@ import MediaPlayer
 import UIKit
 import WebKit
 
-struct CoverflowItem: Identifiable, Equatable, Hashable {
+/// Where a Coverflow card was scraped from; decides its place in the carousel.
+enum CoverflowKind: String, Codable {
+    case mix        // Daily Mix N, Discover Weekly, Release Radar, other "Made For You" mixes
+    case recent     // Home "Recently played" / "Jump back in" shelves and top shortcuts grid
+    case library    // Your Library sidebar rows (fallback when few recents are known)
+    case other      // Any other visible card
+}
+
+struct CoverflowItem: Identifiable, Equatable, Hashable, Codable {
     let id: String
     let title: String
     let subtitle: String
     let artworkURL: String
     let href: String
+    let kind: CoverflowKind
+}
+
+/// Accumulates mixes and recently played items across page visits, so Coverflow stays populated
+/// even when the current page (e.g. a playlist) shows none of them. Persisted between launches.
+struct CoverflowLibrary: Codable, Equatable {
+    private(set) var mixes: [CoverflowItem] = []
+    private(set) var recents: [CoverflowItem] = []
+    private(set) var libraryRows: [CoverflowItem] = []
+    private(set) var others: [CoverflowItem] = []
+
+    static let maxRecents = 24
+    static let maxItems = 48
+
+    var needsHomeScan: Bool { mixes.isEmpty || recents.isEmpty }
+
+    /// Ingest one page scrape. Scrape order is Spotify's display order, i.e. most recent first.
+    mutating func ingest(_ scraped: [CoverflowItem]) {
+        for item in scraped where item.kind == .mix {
+            if let index = mixes.firstIndex(where: { $0.href == item.href }) {
+                mixes[index] = item
+            } else {
+                mixes.append(item)
+            }
+        }
+        mixes.sort { Self.mixRank($0) < Self.mixRank($1) }
+
+        let scrapedRecents = scraped.filter { $0.kind == .recent }
+        if !scrapedRecents.isEmpty {
+            let fresh = Set(scrapedRecents.map(\.href))
+            recents = Array((scrapedRecents + recents.filter { !fresh.contains($0.href) }).prefix(Self.maxRecents))
+        }
+
+        let scrapedLibrary = scraped.filter { $0.kind == .library }
+        if !scrapedLibrary.isEmpty {
+            libraryRows = scrapedLibrary
+        }
+
+        let scrapedOthers = scraped.filter { $0.kind == .other }
+        if !scrapedOthers.isEmpty {
+            others = scrapedOthers
+        }
+    }
+
+    /// Carousel order: mixes (Daily Mix 1…n, Discover Weekly, Release Radar, other mixes), then
+    /// recently played; library rows top up a short recents list; other cards only if nothing else.
+    var items: [CoverflowItem] {
+        var seen = Set<String>()
+        var result: [CoverflowItem] = []
+        func add(_ list: [CoverflowItem]) {
+            for item in list where result.count < Self.maxItems && seen.insert(item.href).inserted {
+                result.append(item)
+            }
+        }
+        add(mixes)
+        add(recents)
+        if recents.count < 8 {
+            add(libraryRows)
+        }
+        if result.isEmpty {
+            add(others)
+        }
+        return result
+    }
+
+    private static func mixRank(_ item: CoverflowItem) -> Int {
+        let title = item.title.lowercased()
+        if title.hasPrefix("daily mix"),
+           let number = Int(title.dropFirst("daily mix".count).trimmingCharacters(in: .whitespaces)) {
+            return number
+        }
+        if title == "discover weekly" { return 100 }
+        if title == "release radar" { return 101 }
+        return 200
+    }
+}
+
+/// One row of a playlist / album / Liked Songs tracklist, scraped from Spotify's page.
+struct SpotifyTrack: Identifiable, Equatable, Hashable {
+    /// Spotify's aria-rowindex for the row (header row is 1); used to play the row.
+    let rowIndex: Int
+    let title: String
+    let artist: String
+    let duration: String
+    let artworkURL: String
+
+    var id: Int { rowIndex }
 }
 
 struct SpotifyPlaybackState: Equatable {
@@ -28,6 +123,12 @@ struct SpotifyPlaybackState: Equatable {
     var durationText: String = "0:00"
     var progress: Double = 0.0
     var volume: Double = 0.75
+    /// Spotify account display name (for "Made For <name>").
+    var userName: String = ""
+    /// Current in-page route, e.g. "/playlist/37i9dQ…".
+    var pagePath: String = ""
+    /// Tracklist rows collected for `pagePath` (empty on non-tracklist pages).
+    var tracks: [SpotifyTrack] = []
 
     var formattedLabel: String? {
         if !title.isEmpty && !artist.isEmpty {
@@ -76,6 +177,29 @@ final class SpotifyMediaBridge {
 
     func previousTrack() {
         clickSpotifyButton(testId: "control-button-skip-back")
+    }
+
+    // MARK: - Native Library Actions
+
+    /// Open a playlist/album/collection route in the page and gather its whole (virtualized) tracklist.
+    func openAndCollectTracks(path: String) {
+        callPageHelper("__visionCollectTracks", arguments: [path])
+    }
+
+    /// Open a route and start playing it (optionally shuffled) with the page's own Play button.
+    func playContext(path: String, shuffle: Bool) {
+        callPageHelper("__visionPlayContext", arguments: [path, shuffle])
+    }
+
+    /// Play one tracklist row of a route.
+    func playTrack(path: String, rowIndex: Int) {
+        callPageHelper("__visionPlayRow", arguments: [path, rowIndex])
+    }
+
+    private func callPageHelper(_ name: String, arguments: [Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: arguments),
+              let args = String(data: data, encoding: .utf8) else { return }
+        webView?.evaluateJavaScript("window.\(name) && window.\(name)(...\(args));", completionHandler: nil)
     }
 
     private static let clickHelperJS = """
@@ -268,12 +392,26 @@ final class SpotifyMediaBridge {
                 return nil
             }
             let subtitle = (item["subtitle"] as? String) ?? ""
-            return CoverflowItem(id: href, title: title, subtitle: subtitle, artworkURL: artworkURL, href: href)
+            let kind = CoverflowKind(rawValue: (item["kind"] as? String) ?? "") ?? .other
+            return CoverflowItem(id: href, title: title, subtitle: subtitle, artworkURL: artworkURL, href: href, kind: kind)
         }
         let positionText = (dict["positionText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
         let durationText = (dict["durationText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
         let progress = (dict["progress"] as? Double) ?? 0.0
         let volume = (dict["volume"] as? Double) ?? 0.75
+        let userName = (dict["userName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let pagePath = (dict["pagePath"] as? String) ?? ""
+        let tracks: [SpotifyTrack] = ((dict["tracks"] as? [[String: Any]]) ?? []).compactMap { row in
+            guard let rowIndex = row["rowIndex"] as? Int,
+                  let title = row["title"] as? String, !title.isEmpty else { return nil }
+            return SpotifyTrack(
+                rowIndex: rowIndex,
+                title: title,
+                artist: (row["artist"] as? String) ?? "",
+                duration: (row["duration"] as? String) ?? "",
+                artworkURL: (row["artworkURL"] as? String) ?? ""
+            )
+        }
 
         let state = SpotifyPlaybackState(
             title: title,
@@ -292,7 +430,10 @@ final class SpotifyMediaBridge {
             positionText: positionText.isEmpty ? "0:00" : positionText,
             durationText: durationText.isEmpty ? "0:00" : durationText,
             progress: max(0.0, min(1.0, progress)),
-            volume: max(0.0, min(1.0, volume))
+            volume: max(0.0, min(1.0, volume)),
+            userName: userName,
+            pagePath: pagePath,
+            tracks: tracks
         )
 
         onStateUpdate?(state, artworkURL == lastArtworkURL ? cachedArtworkImage : nil)
@@ -449,6 +590,143 @@ final class SpotifyMediaBridge {
             return 0;
         }
 
+        // ---- Native Library helpers: tracklist scraping, navigation and playback ----
+        const TRACKLIST_PATH = /^\\/(playlist|album)\\/|^\\/collection\\/tracks/;
+        window.__visionTrackCache = window.__visionTrackCache || {};
+
+        function readTrackRows(path) {
+            if (!TRACKLIST_PATH.test(path)) return [];
+            const cache = (window.__visionTrackCache[path] = window.__visionTrackCache[path] || {});
+            document.querySelectorAll('[data-testid="tracklist-row"]').forEach(row => {
+                const holder = row.closest('[aria-rowindex]');
+                const rowIndex = holder ? parseInt(holder.getAttribute('aria-rowindex'), 10) : NaN;
+                if (isNaN(rowIndex)) return;
+                const titleEl = row.querySelector('[data-testid="internal-track-link"] div') || row.querySelector('[data-testid="internal-track-link"]');
+                const title = titleEl ? titleEl.textContent.trim() : '';
+                if (!title) return;
+                const artists = Array.from(row.querySelectorAll('a[href^="/artist/"]')).map(a => a.textContent.trim()).filter(Boolean);
+                let duration = '';
+                row.querySelectorAll('div, span').forEach(el => {
+                    const t = (el.textContent || '').trim();
+                    if (el.children.length === 0 && /^\\d{1,2}:\\d{2}$/.test(t)) duration = t;
+                });
+                const img = row.querySelector('img[src^="https://"]');
+                cache[rowIndex] = {
+                    rowIndex, title,
+                    artist: Array.from(new Set(artists)).join(', '),
+                    duration,
+                    artworkURL: img ? img.getAttribute('src') : ''
+                };
+            });
+            return Object.values(cache).sort((a, b) => a.rowIndex - b.rowIndex);
+        }
+
+        function scrollerFor(el) {
+            for (let node = el; node && node !== document.body; node = node.parentElement) {
+                const oy = getComputedStyle(node).overflowY;
+                if ((oy === 'auto' || oy === 'scroll') && node.scrollHeight > node.clientHeight + 4) return node;
+            }
+            return null;
+        }
+
+        function visionNavigate(path) {
+            if (window.location.pathname === path) return;
+            const link = Array.from(document.querySelectorAll('a[href]')).find(a => a.getAttribute('href') === path);
+            if (link) {
+                link.click();
+            } else {
+                window.history.pushState({}, '', path);
+                window.dispatchEvent(new PopStateEvent('popstate'));
+            }
+        }
+
+        function waitFor(check, timeoutMs) {
+            return new Promise(resolve => {
+                const start = Date.now();
+                (function poll() {
+                    const value = check();
+                    if (value) return resolve(value);
+                    if (Date.now() - start > timeoutMs) return resolve(null);
+                    setTimeout(poll, 150);
+                })();
+            });
+        }
+
+        function pageClick(el) {
+            if (!el) return;
+            const r = el.getBoundingClientRect();
+            const opts = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 };
+            el.dispatchEvent(new PointerEvent('pointerdown', opts));
+            el.dispatchEvent(new MouseEvent('mousedown', opts));
+            el.dispatchEvent(new PointerEvent('pointerup', opts));
+            el.dispatchEvent(new MouseEvent('mouseup', opts));
+            el.click();
+        }
+
+        // Scroll the (virtualized) tracklist top to bottom so every row is rendered once and cached.
+        let collectToken = 0;
+        window.__visionCollectTracks = async function(path) {
+            const token = ++collectToken;
+            visionNavigate(path);
+            const firstRow = await waitFor(() => window.location.pathname === path && document.querySelector('[data-testid="tracklist-row"]'), 10000);
+            if (!firstRow || token !== collectToken) return;
+            const scroller = scrollerFor(firstRow);
+            readTrackRows(path);
+            scheduleRead();
+            if (!scroller) return;
+            let idle = 0;
+            let lastCount = 0;
+            for (let step = 0; step < 200 && idle < 6; step++) {
+                if (token !== collectToken || window.location.pathname !== path) return;
+                scroller.scrollTop += scroller.clientHeight * 0.85;
+                await new Promise(r => setTimeout(r, 220));
+                const count = readTrackRows(path).length;
+                idle = count === lastCount ? idle + 1 : 0;
+                lastCount = count;
+                if (count >= 1000) break;
+                if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2 && idle > 1) break;
+            }
+            scroller.scrollTop = 0;
+            scheduleRead();
+        };
+
+        window.__visionPlayContext = async function(path, shuffle) {
+            visionNavigate(path);
+            const playButton = await waitFor(() => window.location.pathname === path
+                && document.querySelector('[data-testid="action-bar-row"] [data-testid="play-button"]'), 10000);
+            if (!playButton) return;
+            const shuffleButton = document.querySelector('footer[data-testid="now-playing-bar"] button[data-testid="control-button-shuffle"], button[data-testid="control-button-shuffle"]');
+            if (shuffleButton && (shuffleButton.getAttribute('aria-checked') === 'true') !== shuffle) {
+                pageClick(shuffleButton);
+            }
+            const label = (playButton.getAttribute('aria-label') || '').toLowerCase();
+            if (!label.includes('pause')) pageClick(playButton);
+        };
+
+        window.__visionPlayRow = async function(path, rowIndex) {
+            visionNavigate(path);
+            const anyRow = await waitFor(() => window.location.pathname === path && document.querySelector('[data-testid="tracklist-row"]'), 10000);
+            if (!anyRow) return;
+            const findRow = () => document.querySelector('[aria-rowindex="' + rowIndex + '"] [data-testid="tracklist-row"]');
+            let row = findRow();
+            const scroller = scrollerFor(anyRow);
+            for (let i = 0; !row && scroller && i < 12; i++) {
+                // Rows are ~56px tall; jump near the target, then nudge until it renders.
+                const rendered = Array.from(document.querySelectorAll('[aria-rowindex]')).map(n => parseInt(n.getAttribute('aria-rowindex'), 10)).filter(n => !isNaN(n));
+                const maxRendered = rendered.length ? Math.max(...rendered) : 0;
+                scroller.scrollTop += rowIndex > maxRendered ? Math.max(scroller.clientHeight * 0.8, (rowIndex - maxRendered) * 56) : -scroller.clientHeight * 0.8;
+                await new Promise(r => setTimeout(r, 200));
+                row = findRow();
+            }
+            if (!row) return;
+            const play = row.querySelector('button[aria-label^="Play"]');
+            if (play) {
+                pageClick(play);
+            } else {
+                const r = row.getBoundingClientRect();
+                row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+            }
+        };
         function readMetadata() {
             const ms = navigator.mediaSession && navigator.mediaSession.metadata;
             const playPauseBtn = document.querySelector('button[data-testid="control-button-playpause"]');
@@ -538,12 +816,26 @@ final class SpotifyMediaBridge {
                 }
             }
 
-            // Scrape visible playlists/albums/mixes for 3D Spatial Coverflow
+            // Scrape mixes and recently played for 3D Spatial Coverflow. Each card is classified by
+            // its title and the home shelf it sits in; the app merges scrapes across pages.
             const coverflowItems = [];
             const seenHrefs = new Set();
+            const MIX_TITLE = /^(daily mix\\b|discover weekly$|release radar$|on repeat$|repeat rewind$|daylist\\b|daily drive$)|\\bmix$/i;
+            const shelfTitle = (el) => {
+                const shelf = el.closest('section, [data-testid="component-shelf"]');
+                if (!shelf) return '';
+                const heading = shelf.querySelector('h2, [data-testid="shelf-title"]');
+                return ((shelf.getAttribute('aria-label') || '') + ' ' + (heading ? heading.textContent : '')).trim();
+            };
+            const classify = (title, shelf, isShortcut) => {
+                if (MIX_TITLE.test(title) || /made for|mixes/i.test(shelf)) return 'mix';
+                if (/recently played|jump back in|recents/i.test(shelf) || isShortcut) return 'recent';
+                return 'other';
+            };
+
             const cardNodes = document.querySelectorAll('[data-testid="card-click-handler"], [data-testid="shortcut"], [data-testid="herocard-click-handler"]');
             for (const card of cardNodes) {
-                if (coverflowItems.length >= 24) break;
+                if (coverflowItems.length >= 80) break;
                 const container = card.closest('[role="group"], [data-testid="grid-container"] > div, li') || card.parentElement || card;
                 const link = container.querySelector('a[href*="/playlist/"], a[href*="/album/"], a[href*="/artist/"], a[href*="/collection/"]')
                     || card.querySelector('a[href]');
@@ -551,25 +843,55 @@ final class SpotifyMediaBridge {
                 if (!link || !img) continue;
                 const href = link.getAttribute('href') || '';
                 if (!href || seenHrefs.has(href)) continue;
-                seenHrefs.add(href);
                 const titleEl = container.querySelector('a[title], p[data-encore-id="text"], [data-testid="card-title"]') || link;
                 const titleText = (titleEl.getAttribute('title') || titleEl.textContent || '').trim();
                 if (!titleText) continue;
+                seenHrefs.add(href);
                 const subEl = container.querySelector('div[data-encore-id="text"]:not(:first-child), span[data-encore-id="text"]');
                 const subtitleText = (subEl && subEl.textContent && subEl.textContent.trim() !== titleText) ? subEl.textContent.trim() : '';
                 coverflowItems.push({
                     title: titleText,
                     subtitle: subtitleText,
                     artworkURL: img.getAttribute('src') || '',
-                    href: href
+                    href: href,
+                    kind: classify(titleText, shelfTitle(container), card.getAttribute('data-testid') === 'shortcut')
                 });
             }
+
+            // Your Library sidebar rows (always rendered): saved mixes plus a recents fallback.
+            const libraryRows = document.querySelectorAll('[aria-labelledby*="listrow-title-spotify:"]');
+            for (const row of libraryRows) {
+                if (coverflowItems.length >= 120) break;
+                const match = (row.getAttribute('aria-labelledby') || '').match(/listrow-title-(spotify:(playlist|album|artist|show):([A-Za-z0-9]+))/);
+                if (!match) continue;
+                const href = '/' + match[2] + '/' + match[3];
+                if (seenHrefs.has(href)) continue;
+                const titleEl = document.getElementById('listrow-title-' + match[1]);
+                const img = row.querySelector('img[src^="https://"]');
+                const titleText = titleEl ? titleEl.textContent.trim() : '';
+                if (!titleText || !img) continue;
+                seenHrefs.add(href);
+                const subEl = document.getElementById('listrow-subtitle-' + match[1]);
+                coverflowItems.push({
+                    title: titleText,
+                    subtitle: subEl ? subEl.textContent.trim() : '',
+                    artworkURL: img.getAttribute('src') || '',
+                    href: href,
+                    kind: MIX_TITLE.test(titleText) ? 'mix' : 'library'
+                });
+            }
+
+            const userWidget = document.querySelector('[data-testid="user-widget-link"], button[data-testid="user-widget-link"]');
+            const userName = userWidget ? (userWidget.getAttribute('aria-label') || '').trim() : '';
+            const pagePath = window.location.pathname;
+            const tracks = readTrackRows(pagePath);
 
             const payload = {
                 title, artist, album, contextName, artworkURL,
                 isPlaying, isShuffled, repeatMode, isLiked,
                 hasLyrics, lyricsLines, activeLyricIndex, coverflowItems,
-                positionText, durationText, progress, volume
+                positionText, durationText, progress, volume,
+                userName, pagePath, tracks
             };
             const serialized = JSON.stringify(payload);
             if (serialized === lastPayload) return;

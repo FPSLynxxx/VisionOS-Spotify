@@ -24,10 +24,10 @@ final class SpotifyWebViewModel: ObservableObject {
     static let karaokeWindowSize = CGSize(width: 920, height: 640)
 
     private enum DefaultsKey {
-        static let lastURL = "VisionSpotify.lastURL"
         static let pageZoom = "VisionSpotify.pageZoom"
         static let glassMode = "VisionSpotify.glassMode"
         static let frameless = "VisionSpotify.frameless"
+        static let coverflowLibrary = "VisionSpotify.coverflowLibrary"
     }
 
     // Desktop macOS Safari User-Agent so Spotify serves the full web player instead of mobile prompts.
@@ -44,6 +44,36 @@ final class SpotifyWebViewModel: ObservableObject {
     @Published var activeTab: SpotifyTab = .home
     @Published var playback = SpotifyPlaybackState()
     @Published var cachedCoverflowItems: [CoverflowItem] = []
+
+    // MARK: Native Apple Music library (default surface; the Spotify page runs hidden underneath)
+
+    enum LibrarySection: Equatable {
+        case home       // Made For You mixes + Recently Played
+        case playlists  // Everything known: library rows, mixes, recents
+    }
+
+    static let likedSongsItem = CoverflowItem(
+        id: "/collection/tracks", title: "Liked Songs", subtitle: "Your saved songs",
+        artworkURL: "", href: "/collection/tracks", kind: .library
+    )
+
+    @Published var librarySection: LibrarySection = .home
+    /// Playlist / album / Liked Songs open in the native detail view; nil shows the grid.
+    @Published var libraryDetail: CoverflowItem?
+    @Published var librarySearch = ""
+    /// Show Spotify's own web page instead of the native library (Search, sign-in, anything else).
+    @Published var showSpotifyWeb = false
+    @Published private(set) var isOnSpotifyApp = true
+    @Published private(set) var coverflowLibrary = CoverflowLibrary()
+
+    var showsWebSurface: Bool {
+        showSpotifyWeb || isLyricsMode || !isOnSpotifyApp
+    }
+
+    var detailTracks: [SpotifyTrack] {
+        guard let detail = libraryDetail, playback.pagePath == detail.href else { return [] }
+        return playback.tracks
+    }
     @Published var artworkImage: UIImage?
     @Published var nowPlaying: String?
 
@@ -83,12 +113,16 @@ final class SpotifyWebViewModel: ObservableObject {
 
         self.isFrameless = UserDefaults.standard.bool(forKey: DefaultsKey.frameless)
 
+        if let data = UserDefaults.standard.data(forKey: DefaultsKey.coverflowLibrary),
+           let stored = try? JSONDecoder().decode(CoverflowLibrary.self, from: data) {
+            coverflowLibrary = stored
+            cachedCoverflowItems = stored.items
+        }
+
         mediaBridge.onStateUpdate = { [weak self] state, image in
             guard let self else { return }
             self.playback = state
-            if !state.coverflowItems.isEmpty {
-                self.cachedCoverflowItems = state.coverflowItems
-            }
+            self.ingestCoverflow(state.coverflowItems)
             if let image {
                 self.artworkImage = image
             } else if state.artworkURL.isEmpty {
@@ -104,17 +138,15 @@ final class SpotifyWebViewModel: ObservableObject {
         playback.isPlaying
     }
 
+    /// The native library scrapes Home (mixes, recently played), so the hidden page always starts there.
     var initialURL: URL {
-        if let saved = UserDefaults.standard.string(forKey: DefaultsKey.lastURL),
-           let url = URL(string: saved),
-           url.host == "open.spotify.com" {
-            return url
-        }
-        return Self.homeURL
+        Self.homeURL
     }
 
     func rememberURL(_ url: URL?) {
-        guard let url, url.host == "open.spotify.com" else { return }
+        guard let url else { return }
+        isOnSpotifyApp = url.host == "open.spotify.com"
+        guard isOnSpotifyApp else { return }
         let path = url.path
         if path == "/lyrics" {
             if !isLyricsMode {
@@ -138,7 +170,6 @@ final class SpotifyWebViewModel: ObservableObject {
         } else {
             activeTab = .other
         }
-        UserDefaults.standard.set(url.absoluteString, forKey: DefaultsKey.lastURL)
     }
 
     // MARK: - Navigation
@@ -193,29 +224,101 @@ final class SpotifyWebViewModel: ObservableObject {
         withAnimation(.easeOut(duration: 0.2)) {
             isCoverflowMode.toggle()
         }
+        // Mixes and recently played live on Home; if either is still unknown, load Home behind the
+        // carousel (in-page routing, playback continues) so the scraper can pick them up.
+        if isCoverflowMode, coverflowLibrary.needsHomeScan, webView?.url?.host == "open.spotify.com" {
+            activeTab = .home
+            mediaBridge.navigateSPA(path: "/")
+        }
+    }
+
+    private func ingestCoverflow(_ scraped: [CoverflowItem]) {
+        guard !scraped.isEmpty else { return }
+        var updated = coverflowLibrary
+        updated.ingest(scraped)
+        guard updated != coverflowLibrary else { return }
+        coverflowLibrary = updated
+        cachedCoverflowItems = updated.items
+        if let data = try? JSONEncoder().encode(updated) {
+            UserDefaults.standard.set(data, forKey: DefaultsKey.coverflowLibrary)
+        }
     }
 
     func openCoverflowItem(_ item: CoverflowItem) {
         withAnimation(.easeOut(duration: 0.18)) {
             isCoverflowMode = false
         }
-        mediaBridge.navigateSPA(path: item.href)
+        openDetail(item)
     }
 
     func goHome() {
+        showLibrary(section: .home)
         navigate(to: Self.homeURL, tab: .home)
     }
 
     func openSearch() {
+        showSpotifyWeb = true
         navigate(to: Self.searchURL, tab: .search)
     }
 
     func openLibrary() {
+        showLibrary(section: .playlists)
         navigate(to: Self.libraryURL, tab: .library)
     }
 
     func openLikedSongs() {
-        navigate(to: Self.likedURL, tab: .liked)
+        openDetail(Self.likedSongsItem)
+    }
+
+    func toggleSpotifyWeb() {
+        withAnimation(.easeOut(duration: 0.16)) {
+            showSpotifyWeb.toggle()
+        }
+    }
+
+    private func showLibrary(section: LibrarySection) {
+        withAnimation(.easeOut(duration: 0.16)) {
+            showSpotifyWeb = false
+            librarySection = section
+            libraryDetail = nil
+        }
+    }
+
+    // MARK: - Native Library Actions
+
+    func openDetail(_ item: CoverflowItem) {
+        if isLyricsMode {
+            isLyricsMode = false
+            applyVisualModes()
+        }
+        withAnimation(.easeOut(duration: 0.16)) {
+            showSpotifyWeb = false
+            libraryDetail = item
+        }
+        librarySearch = ""
+        activeTab = item.href == Self.likedSongsItem.href ? .liked : .other
+        mediaBridge.openAndCollectTracks(path: item.href)
+    }
+
+    func closeDetail() {
+        withAnimation(.easeOut(duration: 0.16)) {
+            libraryDetail = nil
+        }
+        librarySearch = ""
+    }
+
+    func play(_ item: CoverflowItem, shuffle: Bool = false) {
+        mediaBridge.playContext(path: item.href, shuffle: shuffle)
+    }
+
+    func playTrack(_ track: SpotifyTrack) {
+        guard let detail = libraryDetail else { return }
+        mediaBridge.playTrack(path: detail.href, rowIndex: track.rowIndex)
+    }
+
+    func quickShuffle() {
+        guard let item = cachedCoverflowItems.randomElement() else { return }
+        play(item, shuffle: true)
     }
 
     // MARK: - Playback Controls
@@ -394,7 +497,6 @@ final class SpotifyWebViewModel: ObservableObject {
     // MARK: - Session & Metadata
 
     func clearSession() {
-        UserDefaults.standard.removeObject(forKey: DefaultsKey.lastURL)
         let store = WKWebsiteDataStore.default()
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         store.removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in

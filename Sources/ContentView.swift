@@ -7,8 +7,13 @@ struct ContentView: View {
 
     private let spotifyGreen = Color(red: 0.114, green: 0.725, blue: 0.329)
 
+    /// Spotify's page stays mounted (audio, scraping) but is only visible when it is the active surface.
     private var hideWebView: Bool {
-        model.isMiniPlayer || model.isCoverflowMode
+        model.isMiniPlayer || model.isCoverflowMode || !model.showsWebSurface
+    }
+
+    private var isLibraryGrid: Bool {
+        !model.showsWebSurface && !model.isCoverflowMode && model.libraryDetail == nil
     }
 
     var body: some View {
@@ -29,6 +34,9 @@ struct ContentView: View {
             } else if model.isCoverflowMode {
                 CoverflowView(model: model)
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            } else if !model.showsWebSurface {
+                LibraryView(model: model)
+                    .transition(.opacity)
             }
         }
         .overlay(alignment: .top) {
@@ -49,7 +57,7 @@ struct ContentView: View {
             VStack(spacing: 10) {
                 railIconButton(
                     icon: "house.fill",
-                    isSelected: model.activeTab == .home && !model.isCoverflowMode && !model.isLyricsMode,
+                    isSelected: isLibraryGrid && model.librarySection == .home,
                     help: "Home (⌘1)"
                 ) {
                     model.goHome()
@@ -58,7 +66,7 @@ struct ContentView: View {
 
                 railIconButton(
                     icon: "square.grid.2x2.fill",
-                    isSelected: model.activeTab == .library && !model.isCoverflowMode && !model.isLyricsMode,
+                    isSelected: isLibraryGrid && model.librarySection == .playlists,
                     help: "Playlists & Library (⌘2)"
                 ) {
                     model.openLibrary()
@@ -67,7 +75,8 @@ struct ContentView: View {
 
                 railIconButton(
                     icon: "heart.fill",
-                    isSelected: model.activeTab == .liked && !model.isCoverflowMode && !model.isLyricsMode,
+                    isSelected: !model.showsWebSurface && !model.isCoverflowMode
+                        && model.libraryDetail?.href == SpotifyWebViewModel.likedSongsItem.href,
                     help: "Liked Songs (⌘3)"
                 ) {
                     model.openLikedSongs()
@@ -94,12 +103,20 @@ struct ContentView: View {
 
                 railIconButton(
                     icon: "magnifyingglass",
-                    isSelected: model.activeTab == .search && !model.isCoverflowMode && !model.isLyricsMode,
+                    isSelected: model.showSpotifyWeb && model.activeTab == .search,
                     help: "Search (⌘F)"
                 ) {
                     model.openSearch()
                 }
                 .keyboardShortcut("f", modifiers: .command)
+
+                railIconButton(
+                    icon: "globe",
+                    isSelected: model.showSpotifyWeb && model.activeTab != .search,
+                    help: model.showSpotifyWeb ? "Back to Library" : "Open Spotify Web Page"
+                ) {
+                    model.toggleSpotifyWeb()
+                }
 
                 railIconButton(
                     icon: model.isFrameless ? "rectangle.dashed" : "rectangle.inset.filled",
