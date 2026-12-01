@@ -148,7 +148,7 @@ final class SpotifyMediaBridge {
     private func triggerPlayPause(desiredPlaying: Bool?) {
         let js: String
         switch desiredPlaying {
-        case true:
+        case true?:
             js = """
             (function() {
                 const btn = document.querySelector('button[data-testid="control-button-playpause"]');
@@ -157,7 +157,7 @@ final class SpotifyMediaBridge {
                 if (label.includes('play')) btn.click();
             })();
             """
-        case false:
+        case false?:
             js = """
             (function() {
                 const btn = document.querySelector('button[data-testid="control-button-playpause"]');
