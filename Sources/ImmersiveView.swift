@@ -358,7 +358,7 @@ final class ImmersiveScene {
                     color = palette[2] * (1 - t) + horizon * t
                 } else {
                     let t = (v - 0.5) / 0.5
-                    color = horizon * (1 - t * 0.45)
+                    color = horizon * (1 - t * 0.15)
                 }
                 let i = (y * width + x) * 4
                 pixels[i] = UInt8(min(max(color.x, 0), 1) * 255)
@@ -392,15 +392,21 @@ final class ImmersiveScene {
         let fallback: [SIMD3<Float>] = [SIMD3(0.35, 0.45, 0.9), SIMD3(0.7, 0.35, 0.8), SIMD3(0.3, 0.7, 0.8)]
         guard drawn else { return Array(fallback.prefix(count)) }
 
-        struct Candidate { let rgb: SIMD3<Float>; let hue: CGFloat; let score: Float }
+        struct Candidate { let rgb: SIMD3<Float>; let hue: CGFloat; let brightness: Float; let score: Float }
         var candidates: [Candidate] = []
         for i in 0..<(side * side) {
             let rgb = SIMD3<Float>(Float(pixels[i * 4]), Float(pixels[i * 4 + 1]), Float(pixels[i * 4 + 2])) / 255
             var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
             UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
                 .getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
-            candidates.append(Candidate(rgb: rgb, hue: hue, score: Float(saturation) * 0.7 + Float(brightness) * 0.3))
+            candidates.append(Candidate(
+                rgb: rgb, hue: hue, brightness: Float(brightness),
+                score: Float(brightness) * (0.4 + 0.6 * Float(saturation))
+            ))
         }
+        // Only the bright parts of the cover: drop dark pixels whenever enough bright ones exist.
+        let bright = candidates.filter { $0.brightness >= 0.5 }
+        if bright.count >= count { candidates = bright }
         candidates.sort { $0.score > $1.score }
 
         var picked: [Candidate] = []
