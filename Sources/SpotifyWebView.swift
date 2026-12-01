@@ -90,13 +90,21 @@ final class SpotifyWebViewModel: ObservableObject {
     func toggleImmersive(open: OpenImmersiveSpaceAction, dismiss: DismissImmersiveSpaceAction) {
         Task {
             if isImmersiveOpen {
-                NSLog("[VisionSpotify] Dismissing immersive space")
+                debugLog("Dismissing immersive space")
                 await dismiss()
             } else {
                 let result = await open(id: Self.immersiveSpaceID)
-                NSLog("[VisionSpotify] openImmersiveSpace result: \(String(describing: result))")
+                debugLog("openImmersiveSpace result: \(String(describing: result))")
             }
         }
+    }
+
+    /// Diagnostics readable over Web Inspector as `window.__visionLog` (device syslog drops NSLog).
+    func debugLog(_ message: String) {
+        NSLog("[VisionSpotify] %@", message)
+        let line = "\(Date().formatted(date: .omitted, time: .standard)) \(message)"
+        guard let data = try? JSONEncoder().encode(line), let json = String(data: data, encoding: .utf8) else { return }
+        webView?.evaluateJavaScript("(window.__visionLog = window.__visionLog || []).push(\(json));", completionHandler: nil)
     }
     @Published var artworkImage: UIImage?
     @Published var nowPlaying: String?

@@ -60,6 +60,8 @@ struct ImmersiveView: View {
                 }
         )
         .onAppear {
+            scene.log = { [weak model] message in model?.debugLog(message) }
+            model.debugLog("Immersive space appeared; \(scene.visualizerStatus)")
             model.isImmersiveOpen = true
             scene.updateRing(items: Array(model.cachedCoverflowItems.prefix(Self.ringItemLimit)))
             scene.updateArtwork(model.artworkImage)
@@ -77,6 +79,7 @@ struct ImmersiveView: View {
         }
         .onImmersionChange { _, context in
             // The Digital Crown amount (0…1) fades the artwork environment in linearly.
+            model.debugLog("Immersion amount: \(context.amount.map { String(format: "%.2f", $0) } ?? "nil")")
             scene.setImmersionAmount(context.amount ?? 1)
         }
     }
@@ -155,6 +158,8 @@ final class ImmersiveScene {
     private var artworkPlane: ModelEntity
     private var displayedRingAngle: Float = 0
     private var loggedFirstTick = false
+    private(set) var visualizerStatus = "visualizer not created"
+    var log: (String) -> Void = { _ in }
 
     /// Target rotation of the ring (radians); the displayed rotation eases toward it.
     var ringAngle: Float = 0
@@ -168,7 +173,7 @@ final class ImmersiveScene {
         var skyMaterial = UnlitMaterial(color: UIColor(red: 0.10, green: 0.12, blue: 0.22, alpha: 1))
         skyMaterial.faceCulling = .front
         sky = ModelEntity(mesh: .generateSphere(radius: 40), materials: [skyMaterial])
-        sky.components.set(OpacityComponent(opacity: 0))
+        sky.components.set(OpacityComponent(opacity: 1))
         artworkPlane = ModelEntity(
             mesh: .generatePlane(width: 1.3, height: 1.3, cornerRadius: 0.06),
             materials: [UnlitMaterial(color: UIColor(white: 0.15, alpha: 1))]
@@ -189,9 +194,9 @@ final class ImmersiveScene {
             let viz = try ParticleVisualizer()
             visualizer = viz
             visualizerAnchor.addChild(viz.root)
-            NSLog("[VisionSpotify] Particle visualizer ready")
+            visualizerStatus = "visualizer ready"
         } catch {
-            NSLog("[VisionSpotify] Particle visualizer failed: \(error)")
+            visualizerStatus = "visualizer failed: \(error)"
         }
     }
 
@@ -208,7 +213,7 @@ final class ImmersiveScene {
     func tick(deltaTime: Float, isPlaying: Bool) {
         if !loggedFirstTick {
             loggedFirstTick = true
-            NSLog("[VisionSpotify] Immersive frame loop running (visualizer enabled: \(visualizerAnchor.isEnabled))")
+            log("Immersive frame loop running (visualizer enabled: \(visualizerAnchor.isEnabled))")
         }
         if visualizerAnchor.isEnabled {
             visualizer?.update(deltaTime: deltaTime, isPlaying: isPlaying)

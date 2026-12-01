@@ -9,7 +9,6 @@ struct VisionSpotifyApp: App {
 
     init() {
         configureAudioSession()
-        NSLog("[VisionSpotify] App launched")
     }
 
     var body: some Scene {
