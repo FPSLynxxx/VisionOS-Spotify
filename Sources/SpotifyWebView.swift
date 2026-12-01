@@ -48,7 +48,7 @@ final class SpotifyWebViewModel: ObservableObject {
 
     init() {
         let savedZoom = UserDefaults.standard.double(forKey: DefaultsKey.pageZoom)
-        self.pageZoom = savedZoom > 0 ? savedZoom : 1.1
+        self.pageZoom = savedZoom > 0 ? savedZoom : 1.0
 
         if UserDefaults.standard.object(forKey: DefaultsKey.glassMode) == nil {
             self.isGlassMode = true

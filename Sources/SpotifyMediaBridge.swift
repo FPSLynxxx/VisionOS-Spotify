@@ -67,11 +67,35 @@ final class SpotifyMediaBridge {
     }
 
     func toggleShuffle() {
-        clickSpotifyButton(testId: "control-button-shuffle")
+        let js = """
+        (function() {
+            const bar = document.querySelector('footer[data-testid="now-playing-bar"], .Root__now-playing-bar') || document;
+            const btn = bar.querySelector('button[data-testid="control-button-shuffle"]')
+                || bar.querySelector('button[aria-label*="shuffle" i]')
+                || document.querySelector('button[data-testid="control-button-shuffle"]')
+                || document.querySelector('button[aria-label*="shuffle" i]');
+            if (!btn) return;
+            btn.focus();
+            btn.click();
+        })();
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func toggleRepeat() {
-        clickSpotifyButton(testId: "control-button-repeat")
+        let js = """
+        (function() {
+            const bar = document.querySelector('footer[data-testid="now-playing-bar"], .Root__now-playing-bar') || document;
+            const btn = bar.querySelector('button[data-testid="control-button-repeat"]')
+                || bar.querySelector('button[aria-label*="repeat" i]')
+                || document.querySelector('button[data-testid="control-button-repeat"]')
+                || document.querySelector('button[aria-label*="repeat" i]');
+            if (!btn) return;
+            btn.focus();
+            btn.click();
+        })();
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
     func toggleLike() {
@@ -327,19 +351,28 @@ final class SpotifyMediaBridge {
             const playLabel = (playPauseBtn && playPauseBtn.getAttribute('aria-label') || '').toLowerCase();
             const isPlaying = playLabel.includes('pause');
 
-            const shuffleBtn = document.querySelector('button[data-testid="control-button-shuffle"]');
-            const isShuffled = !!(shuffleBtn && shuffleBtn.getAttribute('aria-checked') === 'true');
+            const bar = document.querySelector('footer[data-testid="now-playing-bar"], .Root__now-playing-bar') || document;
 
-            const repeatBtn = document.querySelector('button[data-testid="control-button-repeat"]');
+            const shuffleBtn = bar.querySelector('button[data-testid="control-button-shuffle"]')
+                || bar.querySelector('button[aria-label*="shuffle" i]');
+            const shuffleLabel = (shuffleBtn && shuffleBtn.getAttribute('aria-label') || '').toLowerCase();
+            const isShuffled = !!(shuffleBtn && (
+                shuffleBtn.getAttribute('aria-checked') === 'true'
+                || shuffleBtn.getAttribute('aria-checked') === 'mixed'
+                || shuffleLabel.includes('disable')
+            ));
+
+            const repeatBtn = bar.querySelector('button[data-testid="control-button-repeat"]')
+                || bar.querySelector('button[aria-label*="repeat" i]');
             let repeatMode = 'off';
             if (repeatBtn) {
                 const checked = repeatBtn.getAttribute('aria-checked');
-                if (checked === 'mixed') repeatMode = 'track';
-                else if (checked === 'true') repeatMode = 'context';
+                const repeatLabel = (repeatBtn.getAttribute('aria-label') || '').toLowerCase();
+                if (checked === 'mixed' || repeatLabel.includes('disable repeat one')) repeatMode = 'track';
+                else if (checked === 'true' || repeatLabel.includes('disable')) repeatMode = 'context';
             }
 
-            const bar = document.querySelector('footer[data-testid="now-playing-bar"], .Root__now-playing-bar');
-            const likeBtn = (bar && bar.querySelector('button[data-testid="add-button"]'))
+            const likeBtn = bar.querySelector('button[data-testid="add-button"]')
                 || document.querySelector('button[data-testid="add-button"]');
             const isLiked = !!(likeBtn && likeBtn.getAttribute('aria-checked') === 'true');
 

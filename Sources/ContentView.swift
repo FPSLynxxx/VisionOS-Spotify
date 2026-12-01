@@ -8,7 +8,8 @@ struct ContentView: View {
         ZStack {
             // Keep WKWebView mounted so audio & MediaBridge stay active seamlessly in Mini Player mode.
             SpotifyWebView(model: model)
-                .ignoresSafeArea(.container, edges: .bottom)
+                .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+                .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 32, style: .continuous))
                 .opacity(model.isMiniPlayer ? 0.001 : 1.0)
                 .allowsHitTesting(!model.isMiniPlayer)
 

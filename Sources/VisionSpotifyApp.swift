@@ -11,6 +11,7 @@ struct VisionSpotifyApp: App {
         WindowGroup {
             ContentView()
         }
+        .windowStyle(.plain)
         .defaultSize(width: 1280, height: 800)
     }
 
