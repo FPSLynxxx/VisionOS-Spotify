@@ -175,10 +175,15 @@ struct CoverflowView: View {
         }
         .padding(14)
         .frame(width: 328)
-        .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .glassBackgroundEffect(
+            in: RoundedRectangle(cornerRadius: 24, style: .continuous),
+            displayMode: model.isFrameless ? .never : .always
+        )
         .overlay {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(.white.opacity(delta == 0 ? 0.34 : 0.18), lineWidth: 1)
+            if !model.isFrameless {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(.white.opacity(delta == 0 ? 0.34 : 0.18), lineWidth: 1)
+            }
         }
         .shadow(color: .black.opacity(delta == 0 ? 0.42 : 0.22), radius: delta == 0 ? 28 : 14, y: 12)
         .scaleEffect(scale)

@@ -27,6 +27,7 @@ final class SpotifyWebViewModel: ObservableObject {
         static let lastURL = "VisionSpotify.lastURL"
         static let pageZoom = "VisionSpotify.pageZoom"
         static let glassMode = "VisionSpotify.glassMode"
+        static let frameless = "VisionSpotify.frameless"
     }
 
     // Desktop macOS Safari User-Agent so Spotify serves the full web player instead of mobile prompts.
@@ -60,6 +61,13 @@ final class SpotifyWebViewModel: ObservableObject {
         }
     }
 
+    @Published var isFrameless: Bool {
+        didSet {
+            UserDefaults.standard.set(isFrameless, forKey: DefaultsKey.frameless)
+            applyVisualModes()
+        }
+    }
+
     weak var webView: WKWebView?
     let mediaBridge = SpotifyMediaBridge()
 
@@ -72,6 +80,8 @@ final class SpotifyWebViewModel: ObservableObject {
         } else {
             self.isGlassMode = UserDefaults.standard.bool(forKey: DefaultsKey.glassMode)
         }
+
+        self.isFrameless = UserDefaults.standard.bool(forKey: DefaultsKey.frameless)
 
         mediaBridge.onStateUpdate = { [weak self] state, image in
             guard let self else { return }
@@ -258,6 +268,12 @@ final class SpotifyWebViewModel: ObservableObject {
         isGlassMode.toggle()
     }
 
+    func toggleFrameless() {
+        withAnimation(.easeOut(duration: 0.18)) {
+            isFrameless.toggle()
+        }
+    }
+
     func toggleMiniPlayer() {
         let nextMini = !isMiniPlayer
         if nextMini {
@@ -356,6 +372,7 @@ final class SpotifyWebViewModel: ObservableObject {
         let js = """
         \(setAttr("data-vision-lyrics", isLyricsMode))
         \(setAttr("data-vision-glass", isGlassMode))
+        \(setAttr("data-vision-frameless", isFrameless))
         """
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }

@@ -14,6 +14,7 @@ param(
 $ErrorActionPreference = "Stop"
 $ProjectDir = Split-Path -Parent $PSScriptRoot
 $CssPath = Join-Path $ProjectDir "Resources\liquid-glass.css"
+$PreviewHtmlPath = Join-Path $PSScriptRoot "preview.html"
 
 if (-not (Test-Path $CssPath)) {
     Write-Error "Could not find $CssPath"
@@ -30,10 +31,9 @@ Write-Host " VisionSpotify Live CSS Preview Server running on $prefix" -Foregrou
 Write-Host " Watching: $CssPath" -ForegroundColor Gray
 Write-Host "==================================================================" -ForegroundColor Cyan
 Write-Host ""
-Write-Host "1. Open https://open.spotify.com in Chrome or Edge (resize to ~1280x800)." -ForegroundColor Yellow
-Write-Host "2. Press F12 -> Console and paste this ONE line (auto-reloads on CSS save!):" -ForegroundColor Yellow
-Write-Host ""
-Write-Host "fetch('http://127.0.0.1:$Port/inject.js').then(r=>r.text()).then(eval)" -ForegroundColor White
+Write-Host "1. Interactive 4-mode visionOS UI Preview: http://127.0.0.1:$Port/preview" -ForegroundColor Green
+Write-Host "2. Live CSS on real open.spotify.com -> F12 Console:" -ForegroundColor Yellow
+Write-Host "   fetch('http://127.0.0.1:$Port/inject.js').then(r=>r.text()).then(eval)" -ForegroundColor White
 Write-Host ""
 Write-Host "Press Ctrl+C to stop." -ForegroundColor DarkGray
 
@@ -95,6 +95,20 @@ try {
         }
 
         switch ($req.Url.AbsolutePath) {
+            "/" {
+                $content = Get-Content -Path $PreviewHtmlPath -Raw -Encoding UTF8
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes($content)
+                $res.ContentType = "text/html; charset=utf-8"
+                $res.ContentLength64 = $bytes.Length
+                $res.OutputStream.Write($bytes, 0, $bytes.Length)
+            }
+            "/preview" {
+                $content = Get-Content -Path $PreviewHtmlPath -Raw -Encoding UTF8
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes($content)
+                $res.ContentType = "text/html; charset=utf-8"
+                $res.ContentLength64 = $bytes.Length
+                $res.OutputStream.Write($bytes, 0, $bytes.Length)
+            }
             "/liquid-glass.css" {
                 $content = Get-Content -Path $CssPath -Raw -Encoding UTF8
                 $bytes = [System.Text.Encoding]::UTF8.GetBytes($content)

@@ -115,7 +115,10 @@ struct MiniPlayerView: View {
         }
         .padding(20)
         .frame(width: 360, height: 458)
-        .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .glassBackgroundEffect(
+            in: RoundedRectangle(cornerRadius: 26, style: .continuous),
+            displayMode: model.isFrameless ? .never : .always
+        )
     }
 
     // MARK: - Album Card (Centered normally, Right 50% in Karaoke Mode)
@@ -129,6 +132,19 @@ struct MiniPlayerView: View {
                     .lineLimit(1)
 
                 Spacer()
+
+                Button {
+                    model.toggleFrameless()
+                } label: {
+                    Image(systemName: model.isFrameless ? "rectangle.dashed" : "rectangle.inset.filled")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(model.isFrameless ? spotifyGreen : Color.white.opacity(0.85))
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .help(model.isFrameless ? "Show Glass Background (⌘B)" : "Remove Background — Elements Only (⌘B)")
 
                 Button {
                     model.toggleMiniPlayer()
@@ -219,7 +235,10 @@ struct MiniPlayerView: View {
         }
         .padding(20)
         .frame(width: 360)
-        .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .glassBackgroundEffect(
+            in: RoundedRectangle(cornerRadius: 26, style: .continuous),
+            displayMode: model.isFrameless ? .never : .always
+        )
     }
 
     // MARK: - Bottom Transport & Scrub Bar (with Karaoke Lyrics Button)
@@ -375,7 +394,10 @@ struct MiniPlayerView: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 16)
         .frame(width: 520)
-        .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .glassBackgroundEffect(
+            in: RoundedRectangle(cornerRadius: 26, style: .continuous),
+            displayMode: model.isFrameless ? .never : .always
+        )
     }
 
     private var contextHeading: String {
@@ -442,6 +464,9 @@ struct MiniPlayerView: View {
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 8)
-        .glassBackgroundEffect(in: Capsule())
+        .glassBackgroundEffect(
+            in: Capsule(),
+            displayMode: model.isFrameless ? .never : .always
+        )
     }
 }

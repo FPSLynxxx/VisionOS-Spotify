@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>VisionSpotify — Interactive visionOS Preview</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", sans-serif;
+    color: rgba(255,255,255,0.95);
+    min-height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    /* Simulated warm living-room pass-through backdrop */
+    background:
+      radial-gradient(circle at 20% 20%, rgba(214, 185, 148, 0.52), transparent 52%),
+      radial-gradient(circle at 80% 25%, rgba(162, 134, 102, 0.45), transparent 50%),
+      radial-gradient(circle at 50% 85%, rgba(92, 78, 64, 0.65), transparent 60%),
+      linear-gradient(135deg, #4b433a 0%, #2f2b27 52%, #1d1c1b 100%);
+  }
+
+  /* Top Preview Mode Switcher */
+  .preview-bar {
+    position: fixed;
+    top: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 6px;
+    padding: 6px;
+    border-radius: 9999px;
+    background: rgba(20, 22, 26, 0.55);
+    backdrop-filter: blur(28px) saturate(180%);
+    border: 1px solid rgba(255,255,255,0.18);
+    z-index: 100;
+  }
+  .preview-bar button {
+    border: none;
+    background: transparent;
+    color: rgba(255,255,255,0.75);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 16px;
+    border-radius: 9999px;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+  .preview-bar button.active {
+    background: rgba(255,255,255,0.22);
+    color: #fff;
+  }
+  .preview-bar button:hover:not(.active) {
+    background: rgba(255,255,255,0.1);
+    color: #fff;
+  }
+
+  /* Shared Liquid Glass Material */
+  .glass {
+    background: linear-gradient(145deg, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0.06) 55%, rgba(20,22,26,0.28) 100%);
+    backdrop-filter: blur(42px) saturate(190%);
+    -webkit-backdrop-filter: blur(42px) saturate(190%);
+    border: 1px solid rgba(255,255,255,0.22);
+    box-shadow: inset 0 1px 0.5px rgba(255,255,255,0.28), 0 24px 60px rgba(0,0,0,0.32);
+  }
+  .glass-pill {
+    border-radius: 9999px;
+  }
+
+  .stage {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    transform-origin: center;
+  }
+  @media (max-width: 1440px), (max-height: 920px) {
+    .stage { transform: scale(0.82); }
+  }
+  @media (max-width: 1180px), (max-height: 760px) {
+    .stage { transform: scale(0.68); }
+  }
+
+  /* ================= FULL APPLE MUSIC MODE ================= */
+  .full-shell {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  /* Left Floating Capsule Rail (52x52 targets, 22px offset) */
+  .left-rail {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 10px;
+    margin-right: 22px;
+  }
+  .rail-btn {
+    width: 52px;
+    height: 52px;
+    border-radius: 9999px;
+    border: none;
+    background: transparent;
+    color: rgba(255,255,255,0.78);
+    font-size: 20px;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .rail-btn:hover { background: rgba(255,255,255,0.14); color: #fff; }
+  .rail-btn.active { background: rgba(255,255,255,0.24); color: #fff; }
+
+  /* Main Split-Glass Window (1180x680) */
+  .main-window {
+    width: 1180px;
+    height: 680px;
+    border-radius: 34px;
+    overflow: hidden;
+    display: grid;
+    grid-template-columns: 268px 1fr;
+  }
+  .sidebar {
+    background: rgba(0, 0, 0, 0.24);
+    border-right: 1px solid rgba(255,255,255,0.12);
+    padding: 20px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sidebar h2 { font-size: 24px; font-weight: 700; padding: 0 10px 4px; }
+  .sidebar .sub { font-size: 13px; color: rgba(255,255,255,0.62); padding: 0 10px 12px; }
+  .side-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 12px;
+    min-height: 52px;
+    border-radius: 14px;
+    font-size: 15px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s ease;
+  }
+  .side-item:hover { background: rgba(255,255,255,0.13); }
+  .side-item.active { background: rgba(255,255,255,0.20); font-weight: 600; }
+  .mini-thumb {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    flex-shrink: 0;
+  }
+
+  .content-pane {
+    padding: 22px 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    overflow-y: auto;
+  }
+  .content-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .content-header h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; }
+  .search-box {
+    background: rgba(0,0,0,0.22);
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 12px;
+    padding: 11px 16px;
+    color: rgba(255,255,255,0.68);
+    font-size: 15px;
+  }
+  .album-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 20px;
+  }
+  .album-tile {
+    padding: 6px;
+    border-radius: 16px;
+    cursor: pointer;
+    transition: background 0.15s ease;
+  }
+  .album-tile:hover { background: rgba(255,255,255,0.10); }
+  .album-art {
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: 12px;
+    box-shadow: 0 8px 20px rgba(0,0,0,0.24);
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    font-size: 20px;
+    letter-spacing: -0.02em;
+    color: #fff;
+    text-align: center;
+    padding: 12px;
+  }
+  .album-title { font-size: 15px; font-weight: 600; margin-top: 8px; line-height: 1.3; }
+  .album-sub { font-size: 13px; color: rgba(255,255,255,0.66); margin-top: 2px; }
+
+  /* Bottom Floating Apple Music Capsule Bar */
+  .bottom-dock {
+    margin-top: 18px;
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .icon-btn {
+    width: 48px;
+    height: 48px;
+    border-radius: 9999px;
+    border: none;
+    background: transparent;
+    color: rgba(255,255,255,0.92);
+    font-size: 18px;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    transition: background 0.15s ease;
+  }
+  .icon-btn:hover { background: rgba(255,255,255,0.16); }
+  .icon-btn.green { color: #1db954; }
+  .now-playing-pill {
+    background: rgba(0,0,0,0.26);
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 16px;
+    padding: 8px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 340px;
+  }
+  .np-top { display: flex; align-items: center; gap: 12px; }
+  .np-meta { width: 195px; }
+  .np-title { font-size: 14px; font-weight: 600; }
+  .np-artist { font-size: 12px; color: rgba(255,255,255,0.7); margin-top: 2px; }
+  .scrub { height: 4px; background: rgba(255,255,255,0.2); border-radius: 99px; overflow: hidden; }
+  .scrub-fill { width: 34%; height: 100%; background: rgba(255,255,255,0.92); border-radius: 99px; }
+
+  /* ================= MINI PLAYER & 50/50 KARAOKE ================= */
+  .mini-shell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+  .mini-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .mini-card {
+    width: 360px;
+    padding: 20px;
+    border-radius: 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .karaoke-card {
+    width: 360px;
+    height: 468px;
+    padding: 20px;
+    border-radius: 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .lyric-line {
+    font-size: 17px;
+    font-weight: 600;
+    color: rgba(255,255,255,0.58);
+    line-height: 1.4;
+    cursor: pointer;
+    padding: 4px 6px;
+    border-radius: 10px;
+  }
+  .lyric-line:hover { background: rgba(255,255,255,0.1); }
+  .lyric-line.active { font-size: 21px; font-weight: 700; color: #fff; }
+  .vol-pill {
+    padding: 12px 10px;
+    border-radius: 9999px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .vol-track {
+    width: 10px;
+    height: 230px;
+    border-radius: 9999px;
+    background: rgba(255,255,255,0.22);
+    position: relative;
+    overflow: hidden;
+    cursor: pointer;
+  }
+  .vol-fill {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 72%;
+    background: #fff;
+    border-radius: 9999px;
+  }
+  .mini-transport {
+    width: 520px;
+    padding: 16px 24px;
+    border-radius: 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .mini-buttons {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 12px;
+  }
+  .play-circle {
+    width: 50px;
+    height: 50px;
+    border-radius: 9999px;
+    background: #fff;
+    color: #000;
+    border: none;
+    font-size: 20px;
+    font-weight: 700;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+
+  /* ================= 3D SPATIAL COVERFLOW ================= */
+  .coverflow-shell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 20px;
+  }
+  .cf-stage {
+    position: relative;
+    width: 1120px;
+    height: 430px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    perspective: 1100px;
+  }
+  .cf-card {
+    position: absolute;
+    width: 328px;
+    padding: 14px;
+    border-radius: 24px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    cursor: pointer;
+    transition: all 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .cf-art {
+    width: 300px;
+    height: 300px;
+    border-radius: 16px;
+    display: grid;
+    place-items: center;
+    font-size: 26px;
+    font-weight: 800;
+    text-align: center;
+    padding: 16px;
+  }
+
+  .hidden { display: none !important; }
+
+  /* Frameless / No-Background Mode (Elements Only) */
+  body.frameless .glass,
+  body.frameless .sidebar,
+  body.frameless .now-playing-pill,
+  body.frameless .search-box {
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+</style>
+</head>
+<body>
+  <div class="preview-bar">
+    <button class="active" onclick="setMode('full', this)">Full Apple Music</button>
+    <button onclick="setMode('mini', this)">Mini Player</button>
+    <button onclick="setMode('karaoke', this)">50/50 Karaoke</button>
+    <button onclick="setMode('coverflow', this)">3D Coverflow</button>
+    <button id="bg-toggle" onclick="toggleFrameless()" style="border-left:1px solid rgba(255,255,255,0.2);border-radius:0 9999px 9999px 0;padding-left:18px;">⬚ No Background</button>
+  </div>
+
+  <div class="stage">
+    <!-- FULL APPLE MUSIC MODE -->
+    <div id="mode-full">
+      <div class="full-shell">
+        <div class="left-rail glass glass-pill">
+          <button class="rail-btn active" title="Home">⌂</button>
+          <button class="rail-btn" title="Library">⊞</button>
+          <button class="rail-btn" title="Liked">♥</button>
+          <button class="rail-btn" title="3D Coverflow" onclick="setMode('coverflow')">❐</button>
+          <button class="rail-btn" title="Mini Player" onclick="setMode('mini')">⧉</button>
+          <button class="rail-btn" title="Search">⌕</button>
+        </div>
+
+        <div class="main-window glass">
+          <div class="sidebar">
+            <h2>Library</h2>
+            <div class="sub">Your Playlists</div>
+            <div class="side-item active"><div class="mini-thumb" style="background:linear-gradient(135deg,#1db954,#0d4d24)"></div>All Playlists</div>
+            <div class="side-item"><div class="mini-thumb" style="background:linear-gradient(135deg,#2563eb,#1e1b4b)"></div>2010s Mix</div>
+            <div class="side-item"><div class="mini-thumb" style="background:linear-gradient(135deg,#7c3aed,#db2777)"></div>Discover Weekly</div>
+            <div class="side-item"><div class="mini-thumb" style="background:linear-gradient(135deg,#0f172a,#334155)"></div>Daily Mix 1</div>
+            <div class="side-item"><div class="mini-thumb" style="background:linear-gradient(135deg,#dc2626,#7f1d1d)"></div>Metalcore Mix</div>
+            <div class="side-item"><div class="mini-thumb" style="background:linear-gradient(135deg,#0891b2,#164e63)"></div>Release Radar</div>
+          </div>
+
+          <div class="content-pane">
+            <div class="content-header"><h1>Made For FPSLynx</h1></div>
+            <div class="search-box">⌕  Search playlists, tracks, artists...</div>
+            <div class="album-grid" id="full-grid"></div>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:center;">
+        <div class="bottom-dock glass glass-pill">
+          <button class="icon-btn">⏮</button>
+          <button class="icon-btn" onclick="togglePlay(this)">⏸</button>
+          <button class="icon-btn">⏭</button>
+
+          <div class="now-playing-pill">
+            <div class="np-top">
+              <div class="mini-thumb" style="width:42px;height:42px;background:linear-gradient(135deg,#3f3f46,#18181b);cursor:pointer" onclick="setMode('mini')"></div>
+              <div class="np-meta" style="cursor:pointer" onclick="setMode('mini')">
+                <div class="np-title">Brooklyn Baby</div>
+                <div class="np-artist">Lana Del Rey</div>
+              </div>
+              <button class="icon-btn green" style="width:40px;height:40px;font-size:15px">🔀</button>
+              <button class="icon-btn" style="width:40px;height:40px;font-size:16px">⋯</button>
+            </div>
+            <div class="scrub"><div class="scrub-fill"></div></div>
+          </div>
+
+          <button class="icon-btn" title="Karaoke Lyrics" onclick="setMode('karaoke')">💬</button>
+          <button class="icon-btn" title="3D Coverflow" onclick="setMode('coverflow')">❐</button>
+          <button class="icon-btn" title="Volume">🔊</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MINI PLAYER & 50/50 KARAOKE MODE -->
+    <div id="mode-mini" class="mini-shell hidden">
+      <div class="mini-row">
+        <div id="karaoke-panel" class="karaoke-card glass hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span style="font-size:15px;font-weight:700">💬 Lyrics</span>
+            <button class="icon-btn" style="width:36px;height:36px;font-size:14px" onclick="setMode('mini')">✕</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px;overflow-y:auto;padding-top:8px">
+            <div class="lyric-line">They say I'm too young to love you</div>
+            <div class="lyric-line">I don't know what I need</div>
+            <div class="lyric-line active">They think I don't understand the freedom land of the seventies</div>
+            <div class="lyric-line">I think I'm too cool to know ya</div>
+            <div class="lyric-line">You say I'm like the ice I freeze</div>
+            <div class="lyric-line">I'm churnin' out novels like Beat poetry on amphetamines</div>
+          </div>
+        </div>
+
+        <div class="mini-card glass">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <span style="font-size:15px;font-weight:700">2010s Mix</span>
+            <button class="icon-btn" style="width:40px;height:40px;font-size:14px" onclick="setMode('full')">⤢</button>
+          </div>
+          <div class="album-art" style="background:linear-gradient(160deg,#52525b,#18181b);border-radius:16px">ULTRAVIOLENCE</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px">
+            <div>
+              <div style="font-size:20px;font-weight:700">Brooklyn Baby</div>
+              <div style="font-size:14px;color:rgba(255,255,255,0.72);margin-top:2px">Lana Del Rey</div>
+            </div>
+            <div style="display:flex;gap:4px">
+              <button class="icon-btn" style="width:44px;height:44px" onclick="setMode('full')">✕</button>
+              <button class="icon-btn green" style="width:44px;height:44px">⊕</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="vol-pill glass">
+          <span style="font-size:14px">🔊</span>
+          <div class="vol-track" onclick="setVol(event, this)"><div class="vol-fill" id="vol-fill"></div></div>
+          <span style="font-size:14px">🔈</span>
+        </div>
+      </div>
+
+      <div class="mini-transport glass">
+        <div class="mini-buttons">
+          <button class="icon-btn green" style="width:50px;height:50px">🔀</button>
+          <button class="icon-btn" style="width:50px;height:50px">⏮</button>
+          <button class="play-circle" onclick="togglePlay(this)">⏸</button>
+          <button class="icon-btn" style="width:50px;height:50px">⏭</button>
+          <button class="icon-btn" style="width:50px;height:50px">🔁</button>
+          <button class="icon-btn" id="karaoke-btn" style="width:50px;height:50px" onclick="toggleKaraoke()">💬</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:14px">
+          <span style="font-size:12px;color:rgba(255,255,255,0.75);min-width:36px;text-align:right">0:39</span>
+          <div class="scrub" style="flex:1;height:6px"><div class="scrub-fill"></div></div>
+          <span style="font-size:12px;color:rgba(255,255,255,0.75);min-width:36px">5:51</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3D SPATIAL COVERFLOW MODE -->
+    <div id="mode-coverflow" class="coverflow-shell hidden">
+      <div class="cf-stage" id="cf-stage"></div>
+      <div class="bottom-dock glass glass-pill">
+        <button class="icon-btn" onclick="stepCF(-1)">⏮</button>
+        <button class="icon-btn" onclick="togglePlay(this)">⏸</button>
+        <button class="icon-btn" onclick="stepCF(1)">⏭</button>
+        <div class="now-playing-pill">
+          <div class="np-top">
+            <div class="mini-thumb" style="width:42px;height:42px;background:linear-gradient(135deg,#dc2626,#111827)"></div>
+            <div class="np-meta">
+              <div class="np-title" id="cf-np-title">Formula 1 Theme</div>
+              <div class="np-artist" id="cf-np-artist">Brian Tyler</div>
+            </div>
+            <button class="icon-btn" style="width:40px;height:40px">⋯</button>
+          </div>
+          <div class="scrub"><div class="scrub-fill"></div></div>
+        </div>
+        <button class="icon-btn" onclick="setMode('karaoke')">💬</button>
+        <button class="icon-btn green" onclick="setMode('full')">❐</button>
+        <button class="icon-btn">🔊</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const albums = [
+    { title: "Discover Weekly", sub: "Made for FPSLynx", bg: "linear-gradient(135deg,#1d4ed8,#0f172a)" },
+    { title: "Daily Mix 1", sub: "Sleep Token, Bad Omens", bg: "linear-gradient(135deg,#334155,#0f172a)" },
+    { title: "Formula 1 Theme", sub: "Brian Tyler", bg: "linear-gradient(135deg,#dc2626,#111827)" },
+    { title: "2010s Mix", sub: "Lana Del Rey, Lorde", bg: "linear-gradient(135deg,#0f766e,#134e4a)" },
+    { title: "Metalcore Mix", sub: "Wind Walkers, Spiritbox", bg: "linear-gradient(135deg,#991b1b,#27272a)" },
+    { title: "Release Radar", sub: "Catch all the latest", bg: "linear-gradient(135deg,#7c3aed,#1e1b4b)" },
+    { title: "Daily Mix 4", sub: "Bring Me The Horizon", bg: "linear-gradient(135deg,#b45309,#451a03)" },
+    { title: "Pop Mix", sub: "Chappell Roan, Dua Lipa", bg: "linear-gradient(135deg,#be185d,#4c0519)" }
+  ];
+
+  // Render 4-column Apple Music grid
+  const grid = document.getElementById('full-grid');
+  albums.forEach(a => {
+    const el = document.createElement('div');
+    el.className = 'album-tile';
+    el.innerHTML = `<div class="album-art" style="background:${a.bg}">${a.title}</div><div class="album-title">${a.title}</div><div class="album-sub">${a.sub}</div>`;
+    grid.appendChild(el);
+  });
+
+  // Render 3D Spatial Coverflow
+  let cfIndex = 2;
+  function renderCF() {
+    const stage = document.getElementById('cf-stage');
+    stage.innerHTML = '';
+    albums.forEach((a, i) => {
+      const delta = i - cfIndex;
+      if (Math.abs(delta) > 3) return;
+      const abs = Math.abs(delta);
+      const angle = delta === 0 ? 0 : (delta < 0 ? 34 : -34);
+      const scale = delta === 0 ? 1 : Math.max(0.68, 0.86 - (abs - 1) * 0.11);
+      const x = delta === 0 ? 0 : (delta < 0 ? -1 : 1) * (210 + (abs - 1) * 115);
+      const card = document.createElement('div');
+      card.className = 'cf-card glass';
+      card.style.zIndex = 10 - abs;
+      card.style.opacity = delta === 0 ? 1 : Math.max(0.45, 0.88 - (abs - 1) * 0.22);
+      card.style.transform = `translateX(${x}px) scale(${scale}) rotateY(${angle}deg)`;
+      card.innerHTML = `<div class="cf-art" style="background:${a.bg}">${a.title}</div><div style="font-size:18px;font-weight:700">${a.title}</div><div style="font-size:14px;color:rgba(255,255,255,0.72)">${a.sub}</div>`;
+      card.onclick = () => { cfIndex = i; renderCF(); };
+      stage.appendChild(card);
+    });
+    document.getElementById('cf-np-title').textContent = albums[cfIndex].title;
+    document.getElementById('cf-np-artist').textContent = albums[cfIndex].sub;
+  }
+  function stepCF(dir) {
+    cfIndex = Math.max(0, Math.min(albums.length - 1, cfIndex + dir));
+    renderCF();
+  }
+  renderCF();
+
+  let currentMode = 'full';
+  function setMode(mode, btn) {
+    currentMode = mode;
+    document.getElementById('mode-full').classList.toggle('hidden', mode !== 'full');
+    document.getElementById('mode-mini').classList.toggle('hidden', mode !== 'mini' && mode !== 'karaoke');
+    document.getElementById('mode-coverflow').classList.toggle('hidden', mode !== 'coverflow');
+    document.getElementById('karaoke-panel').classList.toggle('hidden', mode !== 'karaoke');
+    document.getElementById('karaoke-btn').classList.toggle('green', mode === 'karaoke');
+    const btns = document.querySelectorAll('.preview-bar button');
+    btns.forEach(b => b.classList.remove('active'));
+    const map = { full: 0, mini: 1, karaoke: 2, coverflow: 3 };
+    if (btns[map[mode]]) btns[map[mode]].classList.add('active');
+  }
+  function toggleKaraoke() {
+    setMode(currentMode === 'karaoke' ? 'mini' : 'karaoke');
+  }
+  function toggleFrameless() {
+    const on = document.body.classList.toggle('frameless');
+    const btn = document.getElementById('bg-toggle');
+    btn.style.color = on ? '#1db954' : 'rgba(255,255,255,0.75)';
+    btn.textContent = on ? '⬚ Elements Only (ON)' : '⬚ No Background';
+  }
+  function togglePlay(btn) {
+    btn.textContent = btn.textContent === '⏸' ? '▶' : '⏸';
+  }
+  function setVol(e, el) {
+    const rect = el.getBoundingClientRect();
+    const pct = Math.max(0, Math.min(100, (1 - (e.clientY - rect.top) / rect.height) * 100));
+    document.getElementById('vol-fill').style.height = pct + '%';
+  }
+</script>
+</body>
+</html>

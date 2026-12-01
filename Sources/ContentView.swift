@@ -16,7 +16,10 @@ struct ContentView: View {
             // Keep WKWebView mounted so audio & MediaBridge stay active seamlessly in Mini Player & Coverflow.
             SpotifyWebView(model: model)
                 .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
-                .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 34, style: .continuous))
+                .glassBackgroundEffect(
+                    in: RoundedRectangle(cornerRadius: 34, style: .continuous),
+                    displayMode: model.isFrameless ? .never : .always
+                )
                 .opacity(hideWebView ? 0.001 : 1.0)
                 .allowsHitTesting(!hideWebView)
 
@@ -97,10 +100,19 @@ struct ContentView: View {
                     model.openSearch()
                 }
                 .keyboardShortcut("f", modifiers: .command)
+
+                railIconButton(
+                    icon: model.isFrameless ? "rectangle.dashed" : "rectangle.inset.filled",
+                    isSelected: model.isFrameless,
+                    help: model.isFrameless ? "Show Glass Background (⌘B)" : "Remove Background — Elements Only (⌘B)"
+                ) {
+                    model.toggleFrameless()
+                }
+                .keyboardShortcut("b", modifiers: .command)
             }
             .padding(.vertical, 12)
             .padding(.horizontal, 10)
-            .glassBackgroundEffect(in: Capsule())
+            .glassBackgroundEffect(in: Capsule(), displayMode: model.isFrameless ? .never : .always)
             .padding(.trailing, 22)
         }
         // MARK: - Exact Apple Music visionOS Bottom Floating Capsule Bar (HIG 48-52pt targets)
@@ -313,12 +325,14 @@ struct ContentView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .background {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(.black.opacity(0.26))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(.white.opacity(0.14), lineWidth: 1)
-                        }
+                    if !model.isFrameless {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(.black.opacity(0.26))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .strokeBorder(.white.opacity(0.14), lineWidth: 1)
+                            }
+                    }
                 }
 
                 // Right Controls: Lyrics, Coverflow, Volume Popover (48pt targets)
@@ -393,7 +407,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 10)
-            .glassBackgroundEffect(in: Capsule())
+            .glassBackgroundEffect(in: Capsule(), displayMode: model.isFrameless ? .never : .always)
             .padding(.top, 18)
         }
         .alert("Sign Out & Clear Session?", isPresented: $showClearSessionAlert) {

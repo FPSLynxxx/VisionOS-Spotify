@@ -365,3 +365,18 @@ html[data-vision-lyrics="true"] [data-testid="left-sidebar"],
 html[data-vision-lyrics="true"] [data-testid="global-nav-bar"] {
     display: none !important;
 }
+
+/* 13. Frameless / No-Background Mode (Elements Only) */
+html[data-vision-frameless="true"] .Root__nav-bar,
+html[data-vision-frameless="true"] [data-testid="left-sidebar"],
+html[data-vision-frameless="true"] .Root__main-view,
+html[data-vision-frameless="true"] [data-testid="shortcut"],
+html[data-vision-frameless="true"] [data-testid="search-input"],
+html[data-vision-frameless="true"] form[role="search"] {
+    background: transparent !important;
+    background-color: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
