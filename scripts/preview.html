@@ -747,7 +747,6 @@
         <!-- Left Floating Capsule Rail (7 buttons, visible in Full + Coverflow, hidden in Mini) -->
         <div class="left-rail glass glass-pill">
           <button class="rail-btn active" id="rail-home" title="Home (⌘1)" onclick="goHome()">⌂</button>
-          <button class="rail-btn" id="rail-library" title="Playlists & Library (⌘2)" onclick="openLibrary()">⊞</button>
           <button class="rail-btn" id="rail-liked" title="Liked Songs (⌘3)" onclick="openLikedSongs()">♥</button>
           <button class="rail-btn" id="rail-coverflow" title="3D Coverflow (⌘4)" onclick="toggleCoverflow()">❐</button>
           <button class="rail-btn" id="rail-mini" title="Mini Player (⌘M)" onclick="setMode('mini')">⧉</button>
@@ -1672,7 +1671,6 @@
 
     // Left Rail exact ContentView.swift selection rules
     document.getElementById('rail-home').classList.toggle('active', activeTab === 'home' && !isCF && !isLyricsMode);
-    document.getElementById('rail-library').classList.toggle('active', activeTab === 'library' && !isCF && !isLyricsMode);
     document.getElementById('rail-liked').classList.toggle('active', activeTab === 'liked' && !isCF && !isLyricsMode);
     document.getElementById('rail-coverflow').classList.toggle('active', isCF);
     document.getElementById('rail-search').classList.toggle('active', activeTab === 'search' && !isCF && !isLyricsMode);

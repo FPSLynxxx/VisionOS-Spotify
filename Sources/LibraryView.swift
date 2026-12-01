@@ -44,11 +44,15 @@ struct LibraryView: View {
         return model.coverflowLibrary.recents.filter { !mixes.contains($0.href) }
     }
 
-    /// Sidebar / Playlists grid: saved library rows first, then everything else known.
+    /// Saved library rows not already shown as a mix or recent.
+    private var homeLibrary: [CoverflowItem] {
+        let shown = Set((homeMixes + homeRecents).map(\.href))
+        return model.coverflowLibrary.libraryRows.filter { !shown.contains($0.href) }
+    }
+
+    /// Sidebar list: everything known, mixes first.
     private var allPlaylists: [CoverflowItem] {
-        var seen = Set<String>()
-        return (model.coverflowLibrary.libraryRows + homeMixes + model.coverflowLibrary.recents)
-            .filter { seen.insert($0.href).inserted }
+        homeMixes + homeRecents + homeLibrary
     }
 
     private func matchesSearch(_ text: String...) -> Bool {
@@ -81,7 +85,7 @@ struct LibraryView: View {
                         subtitle: "\(homeMixes.count) mixes",
                         artworkURL: nil,
                         systemIcon: "sparkles",
-                        isSelected: model.libraryDetail == nil && model.librarySection == .home
+                        isSelected: model.libraryDetail == nil
                     ) {
                         model.goHome()
                     }
@@ -187,7 +191,7 @@ struct LibraryView: View {
 
     private var headerTitle: String {
         if let detail = model.libraryDetail { return detail.title }
-        return model.librarySection == .home ? madeForTitle : "Playlists"
+        return madeForTitle
     }
 
     private var searchField: some View {
@@ -224,9 +228,11 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var gridBody: some View {
-        let sections: [GridSection] = model.librarySection == .home
-            ? [GridSection(title: "Mixes", items: homeMixes), GridSection(title: "Recently Played", items: homeRecents)]
-            : [GridSection(title: "", items: allPlaylists)]
+        let sections = [
+            GridSection(title: "Mixes", items: homeMixes),
+            GridSection(title: "Recently Played", items: homeRecents),
+            GridSection(title: "Your Library", items: homeLibrary)
+        ]
         let filtered = sections
             .map { GridSection(title: $0.title, items: $0.items.filter { matchesSearch($0.title, $0.subtitle) }) }
             .filter { !$0.items.isEmpty }

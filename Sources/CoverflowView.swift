@@ -48,15 +48,16 @@ struct CoverflowView: View {
                     displayMode: model.isFrameless ? .never : .always
                 )
             } else {
-                // 3D Spatial Fanned Coverflow Carousel (matches Image 2!)
+                // 3D Spatial Fanned Coverflow Carousel. Cards are laid out on a continuous position, so a
+                // drag scrubs through many covers at once and a flick carries on with momentum.
                 ZStack {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                        let delta = index - selectedIndex
-                        if abs(delta) <= 3 {
+                        let delta = Double(index) - position
+                        if abs(delta) <= 3.5 {
                             coverflowCard(item: item, delta: delta)
-                                .zIndex(Double(10 - abs(delta)))
+                                .zIndex(10 - abs(delta))
                                 .onTapGesture {
-                                    if delta == 0 {
+                                    if index == selectedIndex {
                                         model.openCoverflowItem(item)
                                     } else {
                                         withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
@@ -71,18 +72,15 @@ struct CoverflowView: View {
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 16)
+                    DragGesture(minimumDistance: 8)
                         .onChanged { value in
                             dragOffset = value.translation.width
                         }
                         .onEnded { value in
-                            let threshold: CGFloat = 60
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
-                                if value.translation.width < -threshold, selectedIndex < items.count - 1 {
-                                    selectedIndex += 1
-                                } else if value.translation.width > threshold, selectedIndex > 0 {
-                                    selectedIndex -= 1
-                                }
+                            // Flick momentum: land where the predicted end of the swipe points.
+                            let target = (Double(selectedIndex) - Double(value.predictedEndTranslation.width / Self.pointsPerCard)).rounded()
+                            withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+                                selectedIndex = Int(min(max(target, 0), Double(items.count - 1)))
                                 dragOffset = 0
                             }
                         }
@@ -139,16 +137,25 @@ struct CoverflowView: View {
         }
     }
 
-    private func coverflowCard(item: CoverflowItem, delta: Int) -> some View {
+    /// Horizontal drag distance that moves the carousel by one cover.
+    private static let pointsPerCard: CGFloat = 120
+
+    /// Fractional carousel position: the selected index shifted by the live drag.
+    private var position: Double {
+        let raw = Double(selectedIndex) - Double(dragOffset / Self.pointsPerCard)
+        return min(max(raw, -0.4), Double(max(items.count - 1, 0)) + 0.4)
+    }
+
+    private func coverflowCard(item: CoverflowItem, delta: Double) -> some View {
         let absDelta = abs(delta)
-        let angle: Double = delta == 0 ? 0 : (delta < 0 ? 34 : -34)
-        let scale: CGFloat = delta == 0 ? 1.0 : max(0.68, 0.86 - CGFloat(absDelta - 1) * 0.11)
-        let xOffset: CGFloat = {
-            if delta == 0 { return dragOffset * 0.15 }
-            let sign: CGFloat = delta < 0 ? -1 : 1
-            let base: CGFloat = 210 + CGFloat(absDelta - 1) * 115
-            return sign * base + dragOffset * 0.15
-        }()
+        let sign: Double = delta < 0 ? -1 : 1
+        // Interpolate continuously: the center card is flat; within one step it turns to ±34° and
+        // slides out to ±210pt, beyond that cards stack every 115pt and shrink.
+        let angle = -34 * max(-1, min(1, delta))
+        let scale = absDelta <= 1 ? 1.0 - 0.14 * absDelta : max(0.68, 0.86 - (absDelta - 1) * 0.11)
+        let xOffset = absDelta <= 1 ? delta * 210 : sign * (210 + (absDelta - 1) * 115)
+        let opacity = absDelta <= 1 ? 1.0 - 0.12 * absDelta : max(0.45, 0.88 - (absDelta - 1) * 0.22)
+        let isCenter = absDelta < 0.5
 
         return VStack(spacing: 12) {
             AsyncImage(url: URL(string: item.artworkURL)) { image in
@@ -185,13 +192,13 @@ struct CoverflowView: View {
         .overlay {
             if !model.isFrameless {
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .strokeBorder(.white.opacity(delta == 0 ? 0.34 : 0.18), lineWidth: 1)
+                    .strokeBorder(.white.opacity(isCenter ? 0.34 : 0.18), lineWidth: 1)
             }
         }
-        .shadow(color: .black.opacity(delta == 0 ? 0.42 : 0.22), radius: delta == 0 ? 28 : 14, y: 12)
+        .shadow(color: .black.opacity(isCenter ? 0.42 : 0.22), radius: isCenter ? 28 : 14, y: 12)
         .scaleEffect(scale)
         .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.55)
         .offset(x: xOffset)
-        .opacity(delta == 0 ? 1.0 : max(0.45, 0.88 - Double(absDelta - 1) * 0.22))
+        .opacity(opacity)
     }
 }

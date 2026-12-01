@@ -15,7 +15,6 @@ enum SpotifyTab: Equatable {
 final class SpotifyWebViewModel: ObservableObject {
     static let homeURL = URL(string: "https://open.spotify.com/")!
     static let searchURL = URL(string: "https://open.spotify.com/search")!
-    static let libraryURL = URL(string: "https://open.spotify.com/collection/playlists")!
     static let likedURL = URL(string: "https://open.spotify.com/collection/tracks")!
     static let lyricsURL = URL(string: "https://open.spotify.com/lyrics")!
     static let fullWindowSize = CGSize(width: 1280, height: 800)
@@ -47,17 +46,11 @@ final class SpotifyWebViewModel: ObservableObject {
 
     // MARK: Native Apple Music library (default surface; the Spotify page runs hidden underneath)
 
-    enum LibrarySection: Equatable {
-        case home       // Made For You mixes + Recently Played
-        case playlists  // Everything known: library rows, mixes, recents
-    }
-
     static let likedSongsItem = CoverflowItem(
         id: "/collection/tracks", title: "Liked Songs", subtitle: "Your saved songs",
         artworkURL: "", href: "/collection/tracks", kind: .library
     )
 
-    @Published var librarySection: LibrarySection = .home
     /// Playlist / album / Liked Songs open in the native detail view; nil shows the grid.
     @Published var libraryDetail: CoverflowItem?
     @Published var librarySearch = ""
@@ -252,18 +245,16 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     func goHome() {
-        showLibrary(section: .home)
+        withAnimation(.easeOut(duration: 0.16)) {
+            showSpotifyWeb = false
+            libraryDetail = nil
+        }
         navigate(to: Self.homeURL, tab: .home)
     }
 
     func openSearch() {
         showSpotifyWeb = true
         navigate(to: Self.searchURL, tab: .search)
-    }
-
-    func openLibrary() {
-        showLibrary(section: .playlists)
-        navigate(to: Self.libraryURL, tab: .library)
     }
 
     func openLikedSongs() {
@@ -273,14 +264,6 @@ final class SpotifyWebViewModel: ObservableObject {
     func toggleSpotifyWeb() {
         withAnimation(.easeOut(duration: 0.16)) {
             showSpotifyWeb.toggle()
-        }
-    }
-
-    private func showLibrary(section: LibrarySection) {
-        withAnimation(.easeOut(duration: 0.16)) {
-            showSpotifyWeb = false
-            librarySection = section
-            libraryDetail = nil
         }
     }
 

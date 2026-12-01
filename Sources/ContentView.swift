@@ -57,21 +57,12 @@ struct ContentView: View {
             VStack(spacing: 10) {
                 railIconButton(
                     icon: "house.fill",
-                    isSelected: isLibraryGrid && model.librarySection == .home,
+                    isSelected: isLibraryGrid,
                     help: "Home (⌘1)"
                 ) {
                     model.goHome()
                 }
                 .keyboardShortcut("1", modifiers: .command)
-
-                railIconButton(
-                    icon: "square.grid.2x2.fill",
-                    isSelected: isLibraryGrid && model.librarySection == .playlists,
-                    help: "Playlists & Library (⌘2)"
-                ) {
-                    model.openLibrary()
-                }
-                .keyboardShortcut("2", modifiers: .command)
 
                 railIconButton(
                     icon: "heart.fill",
