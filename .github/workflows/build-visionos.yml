@@ -4,10 +4,21 @@ on:
   push:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub macOS runner"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-26-intel
+          - macos-15
+          - macos-26
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
 
     steps:
       - name: Checkout repository
