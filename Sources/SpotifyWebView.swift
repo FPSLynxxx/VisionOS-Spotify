@@ -90,9 +90,11 @@ final class SpotifyWebViewModel: ObservableObject {
     func toggleImmersive(open: OpenImmersiveSpaceAction, dismiss: DismissImmersiveSpaceAction) {
         Task {
             if isImmersiveOpen {
+                NSLog("[VisionSpotify] Dismissing immersive space")
                 await dismiss()
             } else {
-                _ = await open(id: Self.immersiveSpaceID)
+                let result = await open(id: Self.immersiveSpaceID)
+                NSLog("[VisionSpotify] openImmersiveSpace result: \(String(describing: result))")
             }
         }
     }
