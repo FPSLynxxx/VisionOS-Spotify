@@ -8,7 +8,8 @@ final class SpotifyWebViewModel: ObservableObject {
     static let homeURL = URL(string: "https://open.spotify.com")!
     static let lyricsURL = URL(string: "https://open.spotify.com/lyrics")!
     static let fullWindowSize = CGSize(width: 1280, height: 800)
-    static let miniPlayerWindowSize = CGSize(width: 560, height: 620)
+    static let fullWindowMinSize = CGSize(width: 720, height: 540)
+    static let miniPlayerWindowSize = CGSize(width: 500, height: 600)
 
     private enum DefaultsKey {
         static let lastURL = "VisionSpotify.lastURL"
@@ -218,8 +219,10 @@ final class SpotifyWebViewModel: ObservableObject {
 
     func applyWindowGeometry(miniPlayer: Bool) {
         let targetSize = miniPlayer ? Self.miniPlayerWindowSize : Self.fullWindowSize
+        let minSize = miniPlayer ? Self.miniPlayerWindowSize : Self.fullWindowMinSize
         if let windowScene = webView?.window?.windowScene {
             let preferences = UIWindowScene.GeometryPreferences.Vision(size: targetSize)
+            preferences.minimumSize = minSize
             windowScene.requestGeometryUpdate(preferences) { error in
                 print("[VisionSpotify] Geometry update error: \(error.localizedDescription)")
             }

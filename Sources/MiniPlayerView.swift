@@ -103,7 +103,7 @@ struct MiniPlayerView: View {
                     }
                 }
                 .padding(20)
-                .frame(maxWidth: 360)
+                .frame(width: 360)
                 .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
 
                 verticalVolumePill
@@ -220,10 +220,11 @@ struct MiniPlayerView: View {
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 16)
-            .frame(maxWidth: 470)
+            .frame(width: 470)
             .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
         .padding(10)
+        .frame(minWidth: 500, minHeight: 600)
     }
 
     private var contextHeading: String {
