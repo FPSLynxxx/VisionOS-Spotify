@@ -6,19 +6,17 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "GitHub macOS runner"
+        description: "GitHub macOS Apple Silicon runner (visionOS requires arm64)"
         required: false
-        default: "macos-15-intel"
+        default: "macos-15"
         type: choice
         options:
-          - macos-15-intel
-          - macos-26-intel
           - macos-15
           - macos-26
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
 
     steps:
       - name: Checkout repository (SHA-256 compatible)
@@ -40,11 +38,15 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      - name: Show available destinations
+        run: xcodebuild -project VisionSpotify.xcodeproj -scheme VisionSpotify -showdestinations
+
       - name: Build unsigned visionOS app
         run: |
           xcodebuild \
             -project VisionSpotify.xcodeproj \
             -scheme VisionSpotify \
+            -sdk xros \
             -destination 'generic/platform=visionOS' \
             -configuration Release \
             -derivedDataPath build \
