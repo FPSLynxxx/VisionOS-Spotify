@@ -116,6 +116,17 @@ final class SpotifyWebViewModel: ObservableObject {
     func rememberURL(_ url: URL?) {
         guard let url, url.host == "open.spotify.com" else { return }
         let path = url.path
+        if path == "/lyrics" {
+            if !isLyricsMode {
+                isLyricsMode = true
+                applyVisualModes()
+            }
+            return
+        }
+        if isLyricsMode {
+            isLyricsMode = false
+            applyVisualModes()
+        }
         if path == "/" || path.isEmpty {
             activeTab = .home
         } else if path.hasPrefix("/search") {
@@ -127,7 +138,6 @@ final class SpotifyWebViewModel: ObservableObject {
         } else {
             activeTab = .other
         }
-        if path == "/lyrics" { return }
         UserDefaults.standard.set(url.absoluteString, forKey: DefaultsKey.lastURL)
     }
 
@@ -175,6 +185,10 @@ final class SpotifyWebViewModel: ObservableObject {
             isMiniPlayer = false
             isKaraokeMode = false
             applyWindowGeometry(miniPlayer: false, karaoke: false)
+        }
+        if isLyricsMode {
+            isLyricsMode = false
+            applyVisualModes()
         }
         withAnimation(.easeOut(duration: 0.2)) {
             isCoverflowMode.toggle()
@@ -417,7 +431,7 @@ final class SpotifyWebViewModel: ObservableObject {
 struct SpotifyWebView: UIViewRepresentable {
     @ObservedObject var model: SpotifyWebViewModel
 
-    private static func makeLiquidGlassInjectorScript(glassEnabled: Bool, lyricsEnabled: Bool) -> String {
+    private static func makeLiquidGlassInjectorScript(glassEnabled: Bool, lyricsEnabled: Bool, framelessEnabled: Bool) -> String {
         let css: String
         if let url = Bundle.main.url(forResource: "liquid-glass", withExtension: "css"),
            let loaded = try? String(contentsOf: url, encoding: .utf8) {
@@ -442,6 +456,9 @@ struct SpotifyWebView: UIViewRepresentable {
             }
             if (\(lyricsEnabled ? "true" : "false")) {
                 document.documentElement.setAttribute('data-vision-lyrics', 'true');
+            }
+            if (\(framelessEnabled ? "true" : "false")) {
+                document.documentElement.setAttribute('data-vision-frameless', 'true');
             }
 
             function ensureStyle() {
@@ -477,7 +494,8 @@ struct SpotifyWebView: UIViewRepresentable {
         let userScript = WKUserScript(
             source: Self.makeLiquidGlassInjectorScript(
                 glassEnabled: model.isGlassMode,
-                lyricsEnabled: model.isLyricsMode
+                lyricsEnabled: model.isLyricsMode,
+                framelessEnabled: model.isFrameless
             ),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true

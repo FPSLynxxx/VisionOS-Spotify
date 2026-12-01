@@ -170,16 +170,26 @@ final class SpotifyMediaBridge {
 
     // Navigate inside Spotify's React Router without reloading the page (keeps music playing!).
     func navigateSPA(path: String) {
+        let encodedPath: String
+        if let data = try? JSONEncoder().encode(path),
+           let json = String(data: data, encoding: .utf8) {
+            encodedPath = json
+        } else {
+            return
+        }
         let js = """
         (function() {
             \(Self.clickHelperJS)
-            const link = document.querySelector('a[href="\(path)"]');
-            if (link) {
-                __visionClick(link);
-                return;
+            const targetPath = \(encodedPath);
+            const links = document.querySelectorAll('a[href]');
+            for (const link of links) {
+                if (link.getAttribute('href') === targetPath) {
+                    __visionClick(link);
+                    return;
+                }
             }
-            if (window.location.pathname !== '\(path)') {
-                window.history.pushState({}, '', '\(path)');
+            if (window.location.pathname !== targetPath) {
+                window.history.pushState({}, '', targetPath);
                 window.dispatchEvent(new PopStateEvent('popstate'));
             }
         })();
@@ -519,7 +529,14 @@ final class SpotifyMediaBridge {
             });
 
             const volInput = document.querySelector('[data-testid="volume-bar"] input[type="range"]');
-            const volume = volInput ? Math.min(1, Math.max(0, parseFloat(volInput.value) || 0)) : 0.75;
+            let volume = 0.75;
+            if (volInput) {
+                const rawVol = parseFloat(volInput.value);
+                const maxVol = parseFloat(volInput.max) || 1;
+                if (!isNaN(rawVol) && maxVol > 0) {
+                    volume = Math.min(1, Math.max(0, rawVol / maxVol));
+                }
+            }
 
             // Scrape visible playlists/albums/mixes for 3D Spatial Coverflow
             const coverflowItems = [];
@@ -563,7 +580,16 @@ final class SpotifyMediaBridge {
             }
         }
 
-        const observer = new MutationObserver(readMetadata);
+        let pendingReadTimer = null;
+        function scheduleRead() {
+            if (pendingReadTimer !== null) return;
+            pendingReadTimer = setTimeout(() => {
+                pendingReadTimer = null;
+                readMetadata();
+            }, 150);
+        }
+
+        const observer = new MutationObserver(scheduleRead);
         if (document.body) {
             observer.observe(document.body, {
                 subtree: true,

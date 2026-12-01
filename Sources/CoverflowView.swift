@@ -27,7 +27,7 @@ struct CoverflowView: View {
                 }
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
-                .glassBackgroundEffect(in: Capsule())
+                .glassBackgroundEffect(in: Capsule(), displayMode: model.isFrameless ? .never : .always)
             }
             .padding(.horizontal, 28)
 
@@ -43,7 +43,10 @@ struct CoverflowView: View {
                         .foregroundStyle(.white.opacity(0.85))
                 }
                 .padding(32)
-                .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .glassBackgroundEffect(
+                    in: RoundedRectangle(cornerRadius: 26, style: .continuous),
+                    displayMode: model.isFrameless ? .never : .always
+                )
             } else {
                 // 3D Spatial Fanned Coverflow Carousel (matches Image 2!)
                 ZStack {
@@ -99,7 +102,7 @@ struct CoverflowView: View {
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
-                    .glassBackgroundEffect(in: Circle())
+                    .glassBackgroundEffect(in: Circle(), displayMode: model.isFrameless ? .never : .always)
                     .disabled(selectedIndex <= 0)
 
                     Text("\(min(selectedIndex + 1, items.count)) / \(items.count)")
@@ -107,7 +110,7 @@ struct CoverflowView: View {
                         .foregroundStyle(.white.opacity(0.75))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .glassBackgroundEffect(in: Capsule())
+                        .glassBackgroundEffect(in: Capsule(), displayMode: model.isFrameless ? .never : .always)
 
                     Button {
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
@@ -121,7 +124,7 @@ struct CoverflowView: View {
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
-                    .glassBackgroundEffect(in: Circle())
+                    .glassBackgroundEffect(in: Circle(), displayMode: model.isFrameless ? .never : .always)
                     .disabled(selectedIndex >= items.count - 1)
                 }
             }
