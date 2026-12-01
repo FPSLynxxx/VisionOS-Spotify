@@ -3,8 +3,8 @@ import RealityKit
 import SwiftUI
 import UIKit
 
-/// Progressive immersive space: a 3D Coverflow ring of mixes/recents around you, a Now Playing
-/// stage with giant artwork, and the Particula particle sphere, each toggleable from the panel.
+/// Progressive immersive space: a ring of the current playlist/album's songs around you, a Now Playing
+/// stage with giant artwork, and concentric spectrum rings of particles, each toggleable from the panel.
 struct ImmersiveView: View {
     @ObservedObject var model: SpotifyWebViewModel
     @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
@@ -13,7 +13,7 @@ struct ImmersiveView: View {
     @State private var updateSubscription: EventSubscription?
     @State private var ringDragStart: Float?
 
-    private static let ringItemLimit = 24
+    private static let ringItemLimit = 40
 
     var body: some View {
         RealityView { content, attachments in
@@ -80,7 +80,6 @@ struct ImmersiveView: View {
         }
         .onImmersionChange { _, context in
             // The Digital Crown amount (0…1) fades the artwork environment in linearly.
-            model.debugLog("Immersion amount: \(context.amount.map { String(format: "%.2f", $0) } ?? "nil")")
             scene.setImmersionAmount(context.amount ?? 1)
         }
     }
@@ -167,7 +166,7 @@ final class ImmersiveScene {
     private let stage = Entity()
     private let visualizerAnchor = Entity()
     private let sky: ModelEntity
-    private var visualizer: ParticleVisualizer?
+    private var visualizer: SpectrumRingsVisualizer?
     private var cardsByKey: [String: ModelEntity] = [:]
     private var textureCache: [String: TextureResource] = [:]
     private var artworkPlane: ModelEntity
@@ -210,11 +209,10 @@ final class ImmersiveScene {
         stage.addChild(artworkPlane)
         root.addChild(stage)
 
-        visualizerAnchor.position = [0, 1.45, -1.9]
-        visualizerAnchor.scale = SIMD3(repeating: 0.42)
+        // Rings are centred on the user at floor level.
         root.addChild(visualizerAnchor)
         do {
-            let viz = try ParticleVisualizer()
+            let viz = try SpectrumRingsVisualizer()
             visualizer = viz
             visualizerAnchor.addChild(viz.root)
             visualizerStatus = "visualizer ready"
@@ -317,12 +315,10 @@ final class ImmersiveScene {
         entity.model?.materials = [Self.texturedMaterial(texture)]
     }
 
-    // MARK: Now Playing artwork, sky tint, particle colours
+    // MARK: Now Playing artwork and sky
 
     func updateArtwork(_ image: UIImage?) {
         guard let image, let cgImage = image.cgImage else { return }
-        let (average, vivid) = Self.dominantColors(of: cgImage)
-        visualizer?.setColors(inner: average, outer: vivid)
 
         Task {
             guard let skyImage = Self.environmentImage(from: cgImage),
@@ -361,42 +357,5 @@ final class ImmersiveScene {
             ])
             .cropped(to: extent)
         return ciContext.createCGImage(blurred, from: extent)
-    }
-
-    /// Average colour and the most saturated colour of a 6×6 downsample of the artwork.
-    private static func dominantColors(of cgImage: CGImage) -> (UIColor, UIColor) {
-        let side = 6
-        var pixels = [UInt8](repeating: 0, count: side * side * 4)
-        let drawn: Bool = pixels.withUnsafeMutableBytes { buffer in
-            guard let context = CGContext(
-                data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8,
-                bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { return false }
-            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
-            return true
-        }
-        let fallback = UIColor(red: 0.3, green: 0.5, blue: 1, alpha: 1)
-        guard drawn else { return (fallback, fallback) }
-
-        var sum = SIMD3<Double>(repeating: 0)
-        var best = SIMD3<Double>(0.3, 0.5, 1)
-        var bestSaturation = -1.0
-        for i in 0..<(side * side) {
-            let rgb = SIMD3<Double>(Double(pixels[i * 4]), Double(pixels[i * 4 + 1]), Double(pixels[i * 4 + 2])) / 255
-            sum += rgb
-            let maxC = max(rgb.x, rgb.y, rgb.z), minC = min(rgb.x, rgb.y, rgb.z)
-            let saturation = maxC == 0 ? 0 : (maxC - minC) / maxC
-            let score = saturation * maxC
-            if score > bestSaturation {
-                bestSaturation = score
-                best = rgb
-            }
-        }
-        let average = sum / Double(side * side)
-        return (
-            UIColor(red: average.x, green: average.y, blue: average.z, alpha: 1),
-            UIColor(red: best.x, green: best.y, blue: best.z, alpha: 1)
-        )
     }
 }
