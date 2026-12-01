@@ -1,4 +1,3 @@
-import CoreImage
 import RealityKit
 import SwiftUI
 import UIKit
@@ -341,21 +340,83 @@ final class ImmersiveScene {
         return material
     }
 
-    private static let ciContext = CIContext()
-
-    /// Heavily blurred, slightly darkened and saturated artwork, wrapped around the sky sphere.
+    /// Equirectangular sky texture from the artwork's palette: three vivid colours blended around and
+    /// top-to-bottom, with a brightness floor so dark artwork never leaves black patches.
     private static func environmentImage(from cgImage: CGImage) -> CGImage? {
-        let input = CIImage(cgImage: cgImage)
-        let scale = 128 / max(input.extent.width, 1)
-        let small = input.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let extent = small.extent
-        let blurred = small.clampedToExtent()
-            .applyingGaussianBlur(sigma: 14)
-            .applyingFilter("CIColorControls", parameters: [
-                kCIInputSaturationKey: 1.35,
-                kCIInputBrightnessKey: -0.12
-            ])
-            .cropped(to: extent)
-        return ciContext.createCGImage(blurred, from: extent)
+        let palette = vividPalette(of: cgImage, count: 3)
+        let width = 128, height = 64
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            let v = Float(y) / Float(height - 1) // 0 = zenith, 1 = nadir
+            for x in 0..<width {
+                let angle = Float(x) / Float(width) * 2 * .pi
+                let around = 0.5 + 0.5 * cos(angle) // seamless at the wrap
+                let horizon = palette[0] * around + palette[1] * (1 - around)
+                let color: SIMD3<Float>
+                if v < 0.5 {
+                    let t = v / 0.5
+                    color = palette[2] * (1 - t) + horizon * t
+                } else {
+                    let t = (v - 0.5) / 0.5
+                    color = horizon * (1 - t * 0.45)
+                }
+                let i = (y * width + x) * 4
+                pixels[i] = UInt8(min(max(color.x, 0), 1) * 255)
+                pixels[i + 1] = UInt8(min(max(color.y, 0), 1) * 255)
+                pixels[i + 2] = UInt8(min(max(color.z, 0), 1) * 255)
+            }
+        }
+        return pixels.withUnsafeMutableBytes { buffer in
+            CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            )?.makeImage()
+        }
+    }
+
+    /// The `count` most vivid colours of a 12×12 downsample (distinct hues preferred), each lifted to a
+    /// minimum brightness.
+    private static func vividPalette(of cgImage: CGImage, count: Int) -> [SIMD3<Float>] {
+        let side = 12
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn: Bool = pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ) else { return false }
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        let fallback: [SIMD3<Float>] = [SIMD3(0.35, 0.45, 0.9), SIMD3(0.7, 0.35, 0.8), SIMD3(0.3, 0.7, 0.8)]
+        guard drawn else { return Array(fallback.prefix(count)) }
+
+        struct Candidate { let rgb: SIMD3<Float>; let hue: CGFloat; let score: Float }
+        var candidates: [Candidate] = []
+        for i in 0..<(side * side) {
+            let rgb = SIMD3<Float>(Float(pixels[i * 4]), Float(pixels[i * 4 + 1]), Float(pixels[i * 4 + 2])) / 255
+            var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+            UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
+                .getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+            candidates.append(Candidate(rgb: rgb, hue: hue, score: Float(saturation) * 0.7 + Float(brightness) * 0.3))
+        }
+        candidates.sort { $0.score > $1.score }
+
+        var picked: [Candidate] = []
+        for candidate in candidates where picked.count < count {
+            let distinct = picked.allSatisfy { other in
+                let d = abs(candidate.hue - other.hue)
+                return min(d, 1 - d) > 0.08
+            }
+            if distinct { picked.append(candidate) }
+        }
+        for candidate in candidates where picked.count < count { picked.append(candidate) }
+
+        return picked.map { candidate in
+            let peak = max(candidate.rgb.x, candidate.rgb.y, candidate.rgb.z)
+            let minimumPeak: Float = 0.55
+            return peak < minimumPeak ? candidate.rgb * (minimumPeak / max(peak, 0.05)) + SIMD3(repeating: peak < 0.05 ? 0.2 : 0) : candidate.rgb
+        }
     }
 }
