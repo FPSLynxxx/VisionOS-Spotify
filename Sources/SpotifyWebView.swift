@@ -619,6 +619,7 @@ struct SpotifyWebView: UIViewRepresentable {
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = SpotifyWebViewModel.desktopUserAgent
+        webView.isInspectable = true
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
