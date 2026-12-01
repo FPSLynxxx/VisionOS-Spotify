@@ -393,7 +393,10 @@ final class ImmersiveScene {
         self.eyeHeight = eyeHeight
         ringRoot.position = [0, eyeHeight - Self.cardSize / 2, 0]
         panel?.position = [0, eyeHeight - Self.cardSize - 0.1 - Self.panelHeight / 2, -1.35]
-        stage.position = [0, eyeHeight + 0.35, -2.8]
+        // Big cover sits on top of the ring, just above the front (playing) card.
+        let stageSize: Float = 0.9
+        stage.scale = SIMD3(repeating: stageSize / 1.3)
+        stage.position = [0, eyeHeight + 0.12 + stageSize / 2, -ringRadius]
     }
 
     func setImmersionAmount(_ amount: Double) {
@@ -464,6 +467,7 @@ final class ImmersiveScene {
             ringRoot.addChild(card)
         }
         layoutCards(animated: false)
+        layout(eyeHeight: eyeHeight)
         focusSong(title: focusedTitle)
     }
 
