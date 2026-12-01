@@ -11,7 +11,7 @@ struct ContentView: View {
 
     /// Spotify's page stays mounted (audio, scraping) but is only visible when it is the active surface.
     private var hideWebView: Bool {
-        model.isMiniPlayer || model.isCoverflowMode || !model.showsWebSurface
+        model.isImmersiveOpen || model.isMiniPlayer || model.isCoverflowMode || !model.showsWebSurface
     }
 
     private var isLibraryGrid: Bool {
@@ -30,7 +30,10 @@ struct ContentView: View {
                 .opacity(hideWebView ? 0.001 : 1.0)
                 .allowsHitTesting(!hideWebView)
 
-            if model.isMiniPlayer {
+            if model.isImmersiveOpen {
+                // Only the immersive space's own panel stays visible; the page keeps playing hidden.
+                EmptyView()
+            } else if model.isMiniPlayer {
                 MiniPlayerView(model: model)
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             } else if model.isCoverflowMode {
@@ -50,9 +53,10 @@ struct ContentView: View {
                     .padding(.top, 4)
             }
         }
+        .persistentSystemOverlays(model.isImmersiveOpen ? .hidden : .automatic)
         // MARK: - Apple Music visionOS Left Floating Capsule Icon Rail (HIG 52pt targets, 62pt spacing)
         .ornament(
-            visibility: model.isMiniPlayer ? .hidden : .visible,
+            visibility: model.isMiniPlayer || model.isImmersiveOpen ? .hidden : .visible,
             attachmentAnchor: .scene(.leading),
             contentAlignment: .trailing
         ) {
@@ -136,7 +140,7 @@ struct ContentView: View {
         }
         // MARK: - Exact Apple Music visionOS Bottom Floating Capsule Bar (HIG 48-52pt targets)
         .ornament(
-            visibility: model.isMiniPlayer ? .hidden : .visible,
+            visibility: model.isMiniPlayer || model.isImmersiveOpen ? .hidden : .visible,
             attachmentAnchor: .scene(.bottom),
             contentAlignment: .top
         ) {

@@ -40,9 +40,10 @@ struct ImmersiveView: View {
             SpatialTapGesture()
                 .targetedToAnyEntity()
                 .onEnded { value in
-                    if let item = scene.ringItem(for: value.entity) {
-                        model.play(item)
-                    }
+                    guard let key = scene.ringKey(for: value.entity),
+                          let context = model.ringContext,
+                          let track = context.tracks.first(where: { Self.ringKey(context, $0) == key }) else { return }
+                    model.playRingTrack(track)
                 }
         )
         .gesture(
@@ -63,7 +64,7 @@ struct ImmersiveView: View {
             scene.log = { [weak model] message in model?.debugLog(message) }
             model.debugLog("Immersive space appeared; \(scene.visualizerStatus)")
             model.isImmersiveOpen = true
-            scene.updateRing(items: Array(model.cachedCoverflowItems.prefix(Self.ringItemLimit)))
+            scene.updateRing(entries: Self.ringEntries(model.ringContext))
             scene.updateArtwork(model.artworkImage)
         }
         .onDisappear {
@@ -71,8 +72,8 @@ struct ImmersiveView: View {
             updateSubscription?.cancel()
             updateSubscription = nil
         }
-        .onChange(of: model.cachedCoverflowItems) { _, items in
-            scene.updateRing(items: Array(items.prefix(Self.ringItemLimit)))
+        .onChange(of: model.ringContext) { _, context in
+            scene.updateRing(entries: Self.ringEntries(context))
         }
         .onChange(of: model.artworkImage) { _, image in
             scene.updateArtwork(image)
@@ -81,6 +82,21 @@ struct ImmersiveView: View {
             // The Digital Crown amount (0…1) fades the artwork environment in linearly.
             model.debugLog("Immersion amount: \(context.amount.map { String(format: "%.2f", $0) } ?? "nil")")
             scene.setImmersionAmount(context.amount ?? 1)
+        }
+    }
+
+    private static func ringKey(_ context: SpotifyWebViewModel.RingContext, _ track: SpotifyTrack) -> String {
+        "\(context.path)#\(track.rowIndex)"
+    }
+
+    private static func ringEntries(_ context: SpotifyWebViewModel.RingContext?) -> [ImmersiveScene.RingEntry] {
+        guard let context else { return [] }
+        return context.tracks.prefix(ringItemLimit).map { track in
+            ImmersiveScene.RingEntry(
+                key: ringKey(context, track),
+                title: track.title,
+                artworkURL: track.artworkURL.isEmpty ? context.fallbackArtworkURL : track.artworkURL
+            )
         }
     }
 }
@@ -152,8 +168,7 @@ final class ImmersiveScene {
     private let visualizerAnchor = Entity()
     private let sky: ModelEntity
     private var visualizer: ParticleVisualizer?
-    private var cardsByHref: [String: ModelEntity] = [:]
-    private var itemsByHref: [String: CoverflowItem] = [:]
+    private var cardsByKey: [String: ModelEntity] = [:]
     private var textureCache: [String: TextureResource] = [:]
     private var artworkPlane: ModelEntity
     private var displayedRingAngle: Float = 0
@@ -164,9 +179,17 @@ final class ImmersiveScene {
     /// Target rotation of the ring (radians); the displayed rotation eases toward it.
     var ringAngle: Float = 0
 
-    private static let ringRadius: Float = 1.9
+    private static let minRingRadius: Float = 1.9
     private static let ringHeight: Float = 0.85
     private static let cardSize: Float = 0.42
+    /// Arc length per card (card plus gap), used to grow the ring for long tracklists.
+    private static let cardPitch: Float = 0.52
+
+    struct RingEntry: Equatable {
+        let key: String
+        let title: String
+        let artworkURL: String
+    }
 
     init() {
         // Inverted sphere: the artwork-coloured environment the Digital Crown fades in.
@@ -229,39 +252,55 @@ final class ImmersiveScene {
         entity.parent === ringRoot
     }
 
-    func ringItem(for entity: Entity) -> CoverflowItem? {
-        guard isRingEntity(entity) else { return nil }
-        return itemsByHref[entity.name]
+    func ringKey(for entity: Entity) -> String? {
+        isRingEntity(entity) ? entity.name : nil
     }
 
-    func updateRing(items: [CoverflowItem]) {
-        let hrefs = items.map(\.href)
-        guard hrefs != ringRoot.children.map(\.name) else { return }
+    func updateRing(entries: [RingEntry]) {
+        let keys = entries.map(\.key)
+        guard keys != ringRoot.children.map(\.name) else { return }
 
         for child in Array(ringRoot.children) { child.removeFromParent() }
-        itemsByHref = Dictionary(items.map { ($0.href, $0) }, uniquingKeysWith: { first, _ in first })
-        let count = max(items.count, 1)
-        for (index, item) in items.enumerated() {
-            let card = cardsByHref[item.href] ?? makeCard(for: item)
-            cardsByHref[item.href] = card
+        cardsByKey = cardsByKey.filter { keys.contains($0.key) }
+        let count = max(entries.count, 1)
+        let radius = max(Self.minRingRadius, Float(count) * Self.cardPitch / (2 * .pi))
+        for (index, entry) in entries.enumerated() {
+            let card = cardsByKey[entry.key] ?? makeCard(for: entry)
+            cardsByKey[entry.key] = card
             let angle = Float(index) / Float(count) * 2 * .pi
-            card.position = [sin(angle) * Self.ringRadius, 0, -cos(angle) * Self.ringRadius]
+            card.position = [sin(angle) * radius, 0, -cos(angle) * radius]
             // Face the centre, tilted back (top away from the user) since the ring sits below eye level.
             card.orientation = simd_quatf(angle: -angle, axis: [0, 1, 0]) * simd_quatf(angle: -0.25, axis: [1, 0, 0])
             ringRoot.addChild(card)
         }
     }
 
-    private func makeCard(for item: CoverflowItem) -> ModelEntity {
+    private func makeCard(for entry: RingEntry) -> ModelEntity {
         let card = ModelEntity(
             mesh: .generatePlane(width: Self.cardSize, height: Self.cardSize, cornerRadius: 0.025),
             materials: [UnlitMaterial(color: UIColor(white: 0.2, alpha: 1))]
         )
-        card.name = item.href
+        card.name = entry.key
         card.components.set(InputTargetComponent())
         card.components.set(CollisionComponent(shapes: [.generateBox(width: Self.cardSize, height: Self.cardSize, depth: 0.01)]))
         card.components.set(HoverEffectComponent())
-        Task { await applyTexture(urlString: item.artworkURL, to: card) }
+
+        let labelHeight: Float = 0.05
+        let label = ModelEntity(
+            mesh: .generateText(
+                entry.title,
+                extrusionDepth: 0.0005,
+                font: .systemFont(ofSize: 0.026, weight: .semibold),
+                containerFrame: CGRect(x: -Double(Self.cardSize) / 2, y: 0, width: Double(Self.cardSize), height: Double(labelHeight)),
+                alignment: .center,
+                lineBreakMode: .byTruncatingTail
+            ),
+            materials: [UnlitMaterial(color: .white)]
+        )
+        label.position = [0, -Self.cardSize / 2 - labelHeight - 0.01, 0.002]
+        card.addChild(label)
+
+        Task { await applyTexture(urlString: entry.artworkURL, to: card) }
         return card
     }
 

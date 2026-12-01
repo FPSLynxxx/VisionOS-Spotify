@@ -71,6 +71,16 @@ final class SpotifyWebViewModel: ObservableObject {
         return playback.tracks
     }
 
+    /// Songs of the current playlist/album, shown on the immersive ring.
+    struct RingContext: Equatable {
+        let path: String
+        let tracks: [SpotifyTrack]
+        /// Album/playlist cover for rows without their own art (album tracklists).
+        let fallbackArtworkURL: String
+    }
+
+    @Published private(set) var ringContext: RingContext?
+
     // MARK: Immersive space
 
     static let immersiveSpaceID = "spotify-immersive"
@@ -155,6 +165,7 @@ final class SpotifyWebViewModel: ObservableObject {
             guard let self else { return }
             self.playback = state
             self.ingestCoverflow(state.coverflowItems)
+            self.updateRingContext(from: state)
             if let image {
                 self.artworkImage = image
             } else if state.artworkURL.isEmpty {
@@ -336,6 +347,27 @@ final class SpotifyWebViewModel: ObservableObject {
     func playTrack(_ track: SpotifyTrack) {
         guard let detail = libraryDetail else { return }
         mediaBridge.playTrack(path: detail.href, rowIndex: track.rowIndex)
+    }
+
+    /// Plays a song from the immersive ring's playlist/album.
+    func playRingTrack(_ track: SpotifyTrack) {
+        guard let context = ringContext else { return }
+        mediaBridge.playTrack(path: context.path, rowIndex: track.rowIndex)
+    }
+
+    /// Keep the tracklist of the playlist/album that holds the playing song. Pages that don't contain
+    /// it (browsing another playlist) leave the ring alone once it has a context.
+    private func updateRingContext(from state: SpotifyPlaybackState) {
+        guard !state.tracks.isEmpty else { return }
+        let holdsPlayingSong = state.tracks.contains { $0.title == state.title }
+        guard holdsPlayingSong || ringContext == nil || ringContext?.path == state.pagePath else { return }
+        let contextArtwork = cachedCoverflowItems.first { $0.href == state.pagePath }?.artworkURL ?? ""
+        let context = RingContext(
+            path: state.pagePath,
+            tracks: state.tracks,
+            fallbackArtworkURL: contextArtwork.isEmpty ? state.artworkURL : contextArtwork
+        )
+        if context != ringContext { ringContext = context }
     }
 
     func quickShuffle() {
