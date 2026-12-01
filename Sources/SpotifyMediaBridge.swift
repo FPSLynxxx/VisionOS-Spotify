@@ -12,6 +12,8 @@ final class SpotifyMediaBridge {
     private var artworkTask: Task<Void, Never>?
     private var commandsRegistered = false
 
+    var onPlaybackStateChange: ((Bool, String?) -> Void)?
+
     func attach(to webView: WKWebView) {
         self.webView = webView
         registerRemoteCommandsIfNeeded()
@@ -22,6 +24,23 @@ final class SpotifyMediaBridge {
         lastArtworkURL = nil
         cachedArtwork = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        onPlaybackStateChange?(false, nil)
+    }
+
+    func togglePlayPause() {
+        triggerPlayPause(desiredPlaying: nil)
+    }
+
+    func nextTrack() {
+        clickSpotifyButton(testId: "control-button-skip-forward")
+    }
+
+    func previousTrack() {
+        clickSpotifyButton(testId: "control-button-skip-back")
+    }
+
+    func clickLyricsButton() {
+        clickSpotifyButton(testId: "lyrics-button")
     }
 
     func handleScriptMessage(_ body: Any) {
@@ -31,6 +50,15 @@ final class SpotifyMediaBridge {
         let album = (dict["album"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let artworkURL = (dict["artworkURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let isPlaying = (dict["isPlaying"] as? Bool) ?? false
+
+        let formattedLabel: String? = if !title.isEmpty && !artist.isEmpty {
+            "\(title) • \(artist)"
+        } else if !title.isEmpty {
+            title
+        } else {
+            nil
+        }
+        onPlaybackStateChange?(isPlaying, formattedLabel)
 
         guard !title.isEmpty else { return }
 
@@ -121,7 +149,6 @@ final class SpotifyMediaBridge {
         let js: String
         switch desiredPlaying {
         case true:
-            // Only click if currently paused (aria-label contains "Play").
             js = """
             (function() {
                 const btn = document.querySelector('button[data-testid="control-button-playpause"]');
@@ -131,7 +158,6 @@ final class SpotifyMediaBridge {
             })();
             """
         case false:
-            // Only click if currently playing (aria-label contains "Pause").
             js = """
             (function() {
                 const btn = document.querySelector('button[data-testid="control-button-playpause"]');

@@ -15,15 +15,17 @@ struct ContentView: View {
                 }
             }
             .ornament(attachmentAnchor: .scene(.bottom)) {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     if !model.isCompact {
+                        // Browser Navigation
                         Button {
                             model.goBack()
                         } label: {
                             Image(systemName: "chevron.left")
                         }
                         .disabled(!model.canGoBack)
-                        .help("Back")
+                        .keyboardShortcut("[", modifiers: .command)
+                        .help("Back (⌘[)")
 
                         Button {
                             model.goForward()
@@ -31,22 +33,53 @@ struct ContentView: View {
                             Image(systemName: "chevron.right")
                         }
                         .disabled(!model.canGoForward)
-                        .help("Forward")
+                        .keyboardShortcut("]", modifiers: .command)
+                        .help("Forward (⌘])")
 
                         Button {
                             model.reload()
                         } label: {
                             Image(systemName: model.isLoading ? "xmark" : "arrow.clockwise")
                         }
-                        .help(model.isLoading ? "Stop" : "Reload")
+                        .keyboardShortcut("r", modifiers: .command)
+                        .help(model.isLoading ? "Stop" : "Reload (⌘R)")
 
                         Button {
                             model.goHome()
                         } label: {
                             Image(systemName: "house")
                         }
-                        .help("Spotify Home")
+                        .keyboardShortcut("h", modifiers: [.command, .shift])
+                        .help("Spotify Home (⇧⌘H)")
+
+                        Divider()
+                            .frame(height: 18)
                     }
+
+                    // Native Eye-Tracking Playback Controls
+                    Button {
+                        model.previousTrack()
+                    } label: {
+                        Image(systemName: "backward.fill")
+                    }
+                    .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                    .help("Previous Track (⌥⌘←)")
+
+                    Button {
+                        model.togglePlayPause()
+                    } label: {
+                        Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                    }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                    .help("Play / Pause (⇧⌘P)")
+
+                    Button {
+                        model.nextTrack()
+                    } label: {
+                        Image(systemName: "forward.fill")
+                    }
+                    .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+                    .help("Next Track (⌥⌘→)")
 
                     if let track = model.nowPlaying {
                         Divider()
@@ -58,7 +91,7 @@ struct ContentView: View {
                             Text(track)
                                 .font(.caption)
                                 .lineLimit(1)
-                                .frame(maxWidth: model.isCompact ? 220 : 280, alignment: .leading)
+                                .frame(maxWidth: model.isCompact ? 180 : 240, alignment: .leading)
                         }
                         .padding(.horizontal, 4)
                     }
@@ -66,6 +99,17 @@ struct ContentView: View {
                     Divider()
                         .frame(height: 18)
 
+                    // Ambient Lyrics Mode
+                    Button {
+                        model.toggleLyricsMode()
+                    } label: {
+                        Image(systemName: model.isLyricsMode ? "quote.bubble.fill" : "quote.bubble")
+                            .foregroundStyle(model.isLyricsMode ? .green : .primary)
+                    }
+                    .keyboardShortcut("l", modifiers: .command)
+                    .help("Ambient Lyrics Mode (⌘L)")
+
+                    // Compact Mini-Player Toggle
                     Button {
                         model.toggleCompactMode()
                     } label: {
@@ -75,16 +119,57 @@ struct ContentView: View {
                                 : "arrow.down.right.and.arrow.up.left"
                         )
                     }
-                    .help(model.isCompact ? "Full Player" : "Compact Mini-Player")
+                    .keyboardShortcut("m", modifiers: .command)
+                    .help(model.isCompact ? "Full Player (⌘M)" : "Compact Mini-Player (⌘M)")
 
-                    if !model.isCompact {
-                        Button(role: .destructive) {
-                            showClearSessionAlert = true
-                        } label: {
-                            Image(systemName: "rectangle.portrait.and.arrow.right")
+                    // Zoom, Vision Glass, and Session Menu
+                    Menu {
+                        Section("Eye-Tracking Zoom (\(model.zoomPercentageText))") {
+                            Button {
+                                model.zoomIn()
+                            } label: {
+                                Label("Zoom In", systemImage: "plus.magnifyingglass")
+                            }
+                            .keyboardShortcut("=", modifiers: .command)
+
+                            Button {
+                                model.zoomOut()
+                            } label: {
+                                Label("Zoom Out", systemImage: "minus.magnifyingglass")
+                            }
+                            .keyboardShortcut("-", modifiers: .command)
+
+                            Button {
+                                model.resetZoom()
+                            } label: {
+                                Label("Reset Zoom (110%)", systemImage: "1.magnifyingglass")
+                            }
+                            .keyboardShortcut("0", modifiers: .command)
                         }
-                        .help("Sign Out & Clear Cookies")
+
+                        Section("Appearance") {
+                            Button {
+                                model.toggleGlassMode()
+                            } label: {
+                                Label(
+                                    model.isGlassMode ? "Disable Vision Glass" : "Enable Vision Glass",
+                                    systemImage: model.isGlassMode ? "sparkles.rectangle.stack.fill" : "sparkles.rectangle.stack"
+                                )
+                            }
+                            .keyboardShortcut("g", modifiers: .command)
+                        }
+
+                        Section("Account") {
+                            Button(role: .destructive) {
+                                showClearSessionAlert = true
+                            } label: {
+                                Label("Sign Out & Clear Cookies", systemImage: "rectangle.portrait.and.arrow.right")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
                     }
+                    .help("Zoom, Glass Mode & Account")
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)

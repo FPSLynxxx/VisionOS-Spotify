@@ -6,8 +6,15 @@ import WebKit
 @MainActor
 final class SpotifyWebViewModel: ObservableObject {
     static let homeURL = URL(string: "https://open.spotify.com")!
+    static let lyricsURL = URL(string: "https://open.spotify.com/lyrics")!
     static let fullWindowSize = CGSize(width: 1280, height: 800)
     static let compactWindowSize = CGSize(width: 560, height: 260)
+
+    private enum DefaultsKey {
+        static let lastURL = "VisionSpotify.lastURL"
+        static let pageZoom = "VisionSpotify.pageZoom"
+        static let glassMode = "VisionSpotify.glassMode"
+    }
 
     // Desktop macOS Safari User-Agent so Spotify serves the full web player instead of mobile prompts.
     static let desktopUserAgent =
@@ -17,10 +24,62 @@ final class SpotifyWebViewModel: ObservableObject {
     @Published var canGoForward = false
     @Published var isLoading = false
     @Published var isCompact = false
+    @Published var isLyricsMode = false
+    @Published var isPlaying = false
     @Published var nowPlaying: String?
+
+    @Published var pageZoom: Double {
+        didSet {
+            UserDefaults.standard.set(pageZoom, forKey: DefaultsKey.pageZoom)
+            webView?.pageZoom = CGFloat(pageZoom)
+        }
+    }
+
+    @Published var isGlassMode: Bool {
+        didSet {
+            UserDefaults.standard.set(isGlassMode, forKey: DefaultsKey.glassMode)
+            applyVisualModes()
+        }
+    }
 
     weak var webView: WKWebView?
     let mediaBridge = SpotifyMediaBridge()
+
+    init() {
+        let savedZoom = UserDefaults.standard.double(forKey: DefaultsKey.pageZoom)
+        self.pageZoom = savedZoom > 0 ? savedZoom : 1.1
+
+        if UserDefaults.standard.object(forKey: DefaultsKey.glassMode) == nil {
+            self.isGlassMode = true
+        } else {
+            self.isGlassMode = UserDefaults.standard.bool(forKey: DefaultsKey.glassMode)
+        }
+
+        mediaBridge.onPlaybackStateChange = { [weak self] playing, label in
+            self?.isPlaying = playing
+            if let label, !label.isEmpty {
+                self?.nowPlaying = label
+            }
+        }
+    }
+
+    var initialURL: URL {
+        if let saved = UserDefaults.standard.string(forKey: DefaultsKey.lastURL),
+           let url = URL(string: saved),
+           url.host == "open.spotify.com" {
+            return url
+        }
+        return Self.homeURL
+    }
+
+    func rememberURL(_ url: URL?) {
+        guard let url, url.host == "open.spotify.com" else { return }
+        // Do not persist transient lyrics route as the cold-launch landing page.
+        if url.path == "/lyrics" { return }
+        UserDefaults.standard.set(url.absoluteString, forKey: DefaultsKey.lastURL)
+    }
+
+    // MARK: - Navigation
 
     func goBack() {
         webView?.goBack()
@@ -40,36 +99,121 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     func goHome() {
+        if isLyricsMode {
+            isLyricsMode = false
+            applyVisualModes()
+        }
         webView?.load(URLRequest(url: Self.homeURL))
     }
 
-    func toggleCompactMode() {
-        isCompact.toggle()
-        applyCompactMode(isCompact)
+    // MARK: - Playback Controls
+
+    func previousTrack() {
+        mediaBridge.previousTrack()
     }
 
-    func applyCompactMode(_ compact: Bool) {
-        let targetSize = compact ? Self.compactWindowSize : Self.fullWindowSize
+    func togglePlayPause() {
+        mediaBridge.togglePlayPause()
+    }
 
+    func nextTrack() {
+        mediaBridge.nextTrack()
+    }
+
+    // MARK: - Zoom Controls
+
+    func zoomIn() {
+        pageZoom = min(1.6, ((pageZoom + 0.1) * 10).rounded() / 10)
+    }
+
+    func zoomOut() {
+        pageZoom = max(0.8, ((pageZoom - 0.1) * 10).rounded() / 10)
+    }
+
+    func resetZoom() {
+        pageZoom = 1.1
+    }
+
+    var zoomPercentageText: String {
+        "\(Int((pageZoom * 100).rounded()))%"
+    }
+
+    // MARK: - Spatial Modes (Compact, Ambient Lyrics, Vision Glass)
+
+    func toggleGlassMode() {
+        isGlassMode.toggle()
+    }
+
+    func toggleCompactMode() {
+        if !isCompact && isLyricsMode {
+            isLyricsMode = false
+        }
+        isCompact.toggle()
+        applyWindowGeometry(compact: isCompact)
+        applyVisualModes()
+    }
+
+    func toggleLyricsMode() {
+        if !isLyricsMode && isCompact {
+            isCompact = false
+            applyWindowGeometry(compact: false)
+        }
+        isLyricsMode.toggle()
+        applyVisualModes()
+
+        if isLyricsMode {
+            if webView?.url?.path != "/lyrics" {
+                mediaBridge.clickLyricsButton()
+                // Fallback if Spotify's lyrics button isn't mounted yet.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    guard let self, self.isLyricsMode, self.webView?.url?.path != "/lyrics" else { return }
+                    self.webView?.load(URLRequest(url: Self.lyricsURL))
+                }
+            }
+        } else if webView?.url?.path == "/lyrics" {
+            if webView?.canGoBack == true {
+                webView?.goBack()
+            } else {
+                webView?.load(URLRequest(url: Self.homeURL))
+            }
+        }
+    }
+
+    func applyWindowGeometry(compact: Bool) {
+        let targetSize = compact ? Self.compactWindowSize : Self.fullWindowSize
         if let windowScene = webView?.window?.windowScene {
             let preferences = UIWindowScene.GeometryPreferences.Vision(size: targetSize)
             windowScene.requestGeometryUpdate(preferences) { error in
                 print("[VisionSpotify] Geometry update error: \(error.localizedDescription)")
             }
         }
+    }
 
-        let js = compact
-            ? "document.documentElement.setAttribute('data-vision-compact', 'true');"
-            : "document.documentElement.removeAttribute('data-vision-compact');"
+    func applyVisualModes() {
+        let setAttr: (String, Bool) -> String = { attr, enabled in
+            enabled
+                ? "document.documentElement.setAttribute('\(attr)', 'true');"
+                : "document.documentElement.removeAttribute('\(attr)');"
+        }
+        let js = """
+        \(setAttr("data-vision-compact", isCompact))
+        \(setAttr("data-vision-lyrics", isLyricsMode))
+        \(setAttr("data-vision-glass", isGlassMode))
+        """
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
+    // MARK: - Session & Metadata
+
     func clearSession() {
+        UserDefaults.standard.removeObject(forKey: DefaultsKey.lastURL)
         let store = WKWebsiteDataStore.default()
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         store.removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
             Task { @MainActor in
                 self?.nowPlaying = nil
+                self?.isPlaying = false
+                self?.isLyricsMode = false
                 self?.mediaBridge.clear()
                 self?.goHome()
             }
@@ -78,16 +222,14 @@ final class SpotifyWebViewModel: ObservableObject {
 
     func updateNowPlaying(from title: String?) {
         guard let raw = title?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            nowPlaying = nil
             return
         }
-        // Spotify sets document.title to "Track • Artist" while playing, and "Spotify – ..." when idle.
         if raw.contains("•") || raw.contains("·") {
             nowPlaying = raw
         } else if raw.lowercased().hasPrefix("spotify") {
-            nowPlaying = nil
-        } else {
-            nowPlaying = raw
+            if !isPlaying {
+                nowPlaying = nil
+            }
         }
     }
 }
@@ -95,7 +237,7 @@ final class SpotifyWebViewModel: ObservableObject {
 struct SpotifyWebView: UIViewRepresentable {
     @ObservedObject var model: SpotifyWebViewModel
 
-    // Hides "Install App" / "Explore Premium" banners and adds clean compact-mode layout CSS.
+    // Hides "Install App" / upsell banners and styles Vision Glass, Compact, and Ambient Lyrics modes.
     private static let injectedCSSScriptSource = """
     (function() {
         if (document.getElementById('vision-spotify-style')) return;
@@ -114,7 +256,28 @@ struct SpotifyWebView: UIViewRepresentable {
                 display: none !important;
             }
 
-            /* Compact mini-player layout when toggled from the visionOS ornament */
+            /* Translucent Vision Glass mode */
+            html[data-vision-glass="true"],
+            html[data-vision-glass="true"] body,
+            html[data-vision-glass="true"] #main,
+            html[data-vision-glass="true"] .Root__top-container {
+                background: transparent !important;
+                background-color: transparent !important;
+            }
+
+            html[data-vision-glass="true"] .Root__main-view,
+            html[data-vision-glass="true"] .Root__nav-bar,
+            html[data-vision-glass="true"] [data-testid="left-sidebar"],
+            html[data-vision-glass="true"] [data-testid="right-sidebar"] {
+                background-color: rgba(14, 16, 18, 0.52) !important;
+            }
+
+            html[data-vision-glass="true"] .Root__now-playing-bar,
+            html[data-vision-glass="true"] footer[data-testid="now-playing-bar"] {
+                background-color: rgba(10, 12, 14, 0.68) !important;
+            }
+
+            /* Compact mini-player layout */
             html[data-vision-compact="true"] [data-testid="left-sidebar"],
             html[data-vision-compact="true"] [data-testid="global-nav-bar"],
             html[data-vision-compact="true"] [data-testid="right-sidebar"],
@@ -136,6 +299,20 @@ struct SpotifyWebView: UIViewRepresentable {
                 padding: 16px !important;
                 box-sizing: border-box !important;
                 z-index: 9999 !important;
+            }
+
+            /* Ambient Lyrics mode: hide sidebars & top bar so lyrics fill the spatial window */
+            html[data-vision-lyrics="true"] [data-testid="left-sidebar"],
+            html[data-vision-lyrics="true"] [data-testid="right-sidebar"],
+            html[data-vision-lyrics="true"] [data-testid="global-nav-bar"],
+            html[data-vision-lyrics="true"] .Root__nav-bar,
+            html[data-vision-lyrics="true"] .Root__top-bar {
+                display: none !important;
+            }
+
+            html[data-vision-lyrics="true"] .Root__top-container {
+                grid-template-columns: 1fr !important;
+                padding: 0 !important;
             }
         `;
         (document.head || document.documentElement).appendChild(style);
@@ -178,6 +355,7 @@ struct SpotifyWebView: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
+        webView.pageZoom = CGFloat(model.pageZoom)
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
@@ -185,12 +363,12 @@ struct SpotifyWebView: UIViewRepresentable {
         context.coordinator.observeTitle(of: webView)
         model.webView = webView
         model.mediaBridge.attach(to: webView)
-        webView.load(URLRequest(url: SpotifyWebViewModel.homeURL))
+        webView.load(URLRequest(url: model.initialURL))
         return webView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        // Navigation and compact mode are driven via SpotifyWebViewModel actions.
+        // Navigation, zoom, and modes are driven via SpotifyWebViewModel actions.
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
@@ -218,15 +396,17 @@ struct SpotifyWebView: UIViewRepresentable {
             }
         }
 
-        private func syncState(_ webView: WKWebView) {
+        private func syncState(_ webView: WKWebView, saveURL: Bool = false) {
             let currentTitle = webView.title
+            let currentURL = webView.url
             Task { @MainActor in
                 model.canGoBack = webView.canGoBack
                 model.canGoForward = webView.canGoForward
                 model.isLoading = webView.isLoading
                 model.updateNowPlaying(from: currentTitle)
-                if model.isCompact {
-                    model.applyCompactMode(true)
+                model.applyVisualModes()
+                if saveURL {
+                    model.rememberURL(currentURL)
                 }
             }
         }
@@ -236,7 +416,7 @@ struct SpotifyWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            syncState(webView)
+            syncState(webView, saveURL: true)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
