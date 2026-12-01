@@ -37,10 +37,12 @@ final class SpotifyWebViewModel: ObservableObject {
     @Published var canGoForward = false
     @Published var isLoading = false
     @Published var isMiniPlayer = false
+    @Published var isCoverflowMode = false
     @Published var isKaraokeMode = false
     @Published var isLyricsMode = false
     @Published var activeTab: SpotifyTab = .home
     @Published var playback = SpotifyPlaybackState()
+    @Published var cachedCoverflowItems: [CoverflowItem] = []
     @Published var artworkImage: UIImage?
     @Published var nowPlaying: String?
 
@@ -74,6 +76,9 @@ final class SpotifyWebViewModel: ObservableObject {
         mediaBridge.onStateUpdate = { [weak self] state, image in
             guard let self else { return }
             self.playback = state
+            if !state.coverflowItems.isEmpty {
+                self.cachedCoverflowItems = state.coverflowItems
+            }
             if let image {
                 self.artworkImage = image
             } else if state.artworkURL.isEmpty {
@@ -140,6 +145,11 @@ final class SpotifyWebViewModel: ObservableObject {
             isLyricsMode = false
             applyVisualModes()
         }
+        if isCoverflowMode {
+            withAnimation(.easeOut(duration: 0.18)) {
+                isCoverflowMode = false
+            }
+        }
         activeTab = tab
         // Use in-page SPA routing when already on open.spotify.com so music never pauses.
         if webView?.url?.host == "open.spotify.com" {
@@ -148,6 +158,24 @@ final class SpotifyWebViewModel: ObservableObject {
         } else {
             webView?.load(URLRequest(url: url))
         }
+    }
+
+    func toggleCoverflow() {
+        if isMiniPlayer {
+            isMiniPlayer = false
+            isKaraokeMode = false
+            applyWindowGeometry(miniPlayer: false, karaoke: false)
+        }
+        withAnimation(.easeOut(duration: 0.2)) {
+            isCoverflowMode.toggle()
+        }
+    }
+
+    func openCoverflowItem(_ item: CoverflowItem) {
+        withAnimation(.easeOut(duration: 0.18)) {
+            isCoverflowMode = false
+        }
+        mediaBridge.navigateSPA(path: item.href)
     }
 
     func goHome() {
@@ -232,8 +260,9 @@ final class SpotifyWebViewModel: ObservableObject {
 
     func toggleMiniPlayer() {
         let nextMini = !isMiniPlayer
-        if nextMini && isLyricsMode {
+        if nextMini {
             isLyricsMode = false
+            isCoverflowMode = false
         }
         if !nextMini {
             isKaraokeMode = false

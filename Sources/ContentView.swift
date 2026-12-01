@@ -3,25 +3,33 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var model = SpotifyWebViewModel()
     @State private var showClearSessionAlert = false
+    @State private var showVolumePopover = false
 
     private let spotifyGreen = Color(red: 0.114, green: 0.725, blue: 0.329)
 
+    private var hideWebView: Bool {
+        model.isMiniPlayer || model.isCoverflowMode
+    }
+
     var body: some View {
         ZStack {
-            // Keep WKWebView mounted so audio & MediaBridge stay active seamlessly in Mini Player mode.
+            // Keep WKWebView mounted so audio & MediaBridge stay active seamlessly in Mini Player & Coverflow.
             SpotifyWebView(model: model)
-                .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
-                .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 32, style: .continuous))
-                .opacity(model.isMiniPlayer ? 0.001 : 1.0)
-                .allowsHitTesting(!model.isMiniPlayer)
+                .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
+                .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 34, style: .continuous))
+                .opacity(hideWebView ? 0.001 : 1.0)
+                .allowsHitTesting(!hideWebView)
 
             if model.isMiniPlayer {
                 MiniPlayerView(model: model)
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            } else if model.isCoverflowMode {
+                CoverflowView(model: model)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
             }
         }
         .overlay(alignment: .top) {
-            if model.isLoading && !model.isMiniPlayer {
+            if model.isLoading && !hideWebView {
                 ProgressView()
                     .progressViewStyle(.linear)
                     .tint(spotifyGreen)
@@ -29,272 +37,229 @@ struct ContentView: View {
                     .padding(.top, 4)
             }
         }
-        // MARK: - Native visionOS Left Floating Tab Rail (Apple Music style)
+        // MARK: - Apple Music visionOS Left Floating Capsule Icon Rail (matches Image 1!)
         .ornament(
             visibility: model.isMiniPlayer ? .hidden : .visible,
             attachmentAnchor: .scene(.leading)
         ) {
-            VStack(spacing: 8) {
-                tabButton(
-                    title: "Home",
+            VStack(spacing: 6) {
+                railIconButton(
                     icon: "house.fill",
-                    isSelected: model.activeTab == .home && !model.isLyricsMode
+                    isSelected: model.activeTab == .home && !model.isCoverflowMode && !model.isLyricsMode,
+                    help: "Home (⌘1)"
                 ) {
                     model.goHome()
                 }
                 .keyboardShortcut("1", modifiers: .command)
 
-                tabButton(
-                    title: "Search",
-                    icon: "magnifyingglass",
-                    isSelected: model.activeTab == .search && !model.isLyricsMode
-                ) {
-                    model.openSearch()
-                }
-                .keyboardShortcut("f", modifiers: .command)
-
-                tabButton(
-                    title: "Library",
-                    icon: "square.stack.fill",
-                    isSelected: model.activeTab == .library && !model.isLyricsMode
+                railIconButton(
+                    icon: "square.grid.2x2.fill",
+                    isSelected: model.activeTab == .library && !model.isCoverflowMode && !model.isLyricsMode,
+                    help: "Playlists & Library (⌘2)"
                 ) {
                     model.openLibrary()
                 }
                 .keyboardShortcut("2", modifiers: .command)
 
-                tabButton(
-                    title: "Liked",
+                railIconButton(
                     icon: "heart.fill",
-                    isSelected: model.activeTab == .liked && !model.isLyricsMode
+                    isSelected: model.activeTab == .liked && !model.isCoverflowMode && !model.isLyricsMode,
+                    help: "Liked Songs (⌘3)"
                 ) {
                     model.openLikedSongs()
                 }
                 .keyboardShortcut("3", modifiers: .command)
 
-                Divider()
-                    .frame(width: 34)
-                    .padding(.vertical, 4)
-
-                tabButton(
-                    title: "Lyrics",
-                    icon: model.isLyricsMode ? "quote.bubble.fill" : "quote.bubble",
-                    isSelected: model.isLyricsMode
+                railIconButton(
+                    icon: "rectangle.stack.fill",
+                    isSelected: model.isCoverflowMode,
+                    help: "3D Coverflow (⌘4)"
                 ) {
-                    model.toggleLyricsMode()
+                    model.toggleCoverflow()
                 }
-                .disabled(!model.playback.hasLyrics && !model.isLyricsMode)
-                .opacity(!model.playback.hasLyrics && !model.isLyricsMode ? 0.35 : 1.0)
-                .keyboardShortcut("l", modifiers: .command)
+                .keyboardShortcut("4", modifiers: .command)
 
-                tabButton(
-                    title: "Mini",
+                railIconButton(
                     icon: "pip.enter",
-                    isSelected: false
+                    isSelected: false,
+                    help: "Mini Player (⌘M)"
                 ) {
                     model.toggleMiniPlayer()
                 }
                 .keyboardShortcut("m", modifiers: .command)
 
-                Divider()
-                    .frame(width: 34)
-                    .padding(.vertical, 4)
-
-                HStack(spacing: 4) {
-                    Button {
-                        model.goBack()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 32, height: 32)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .disabled(!model.canGoBack)
-                    .keyboardShortcut("[", modifiers: .command)
-
-                    Button {
-                        model.goForward()
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 32, height: 32)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .disabled(!model.canGoForward)
-                    .keyboardShortcut("]", modifiers: .command)
+                railIconButton(
+                    icon: "magnifyingglass",
+                    isSelected: model.activeTab == .search && !model.isCoverflowMode && !model.isLyricsMode,
+                    help: "Search (⌘F)"
+                ) {
+                    model.openSearch()
                 }
+                .keyboardShortcut("f", modifiers: .command)
             }
-            .padding(.vertical, 14)
-            .padding(.horizontal, 10)
-            .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+            .padding(.vertical, 10)
+            .padding(.horizontal, 8)
+            .glassBackgroundEffect(in: Capsule())
         }
-        // MARK: - Native visionOS Bottom Floating Now-Playing Dock
+        // MARK: - Exact Apple Music visionOS Bottom Floating Capsule Bar (matches Image 1 & Image 2!)
         .ornament(
             visibility: model.isMiniPlayer ? .hidden : .visible,
             attachmentAnchor: .scene(.bottom)
         ) {
-            VStack(spacing: 8) {
-                HStack(spacing: 14) {
-                    // Album Art + Track Info (tapping opens Mini Player)
+            HStack(spacing: 12) {
+                // Left Transport: Prev / Play-Pause / Next
+                HStack(spacing: 4) {
                     Button {
-                        model.toggleMiniPlayer()
+                        model.previousTrack()
                     } label: {
-                        HStack(spacing: 10) {
-                            Group {
-                                if let artwork = model.artworkImage {
-                                    Image(uiImage: artwork)
-                                        .resizable()
-                                        .scaledToFill()
-                                } else {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(.white.opacity(0.1))
-                                        Image(systemName: "music.note")
-                                            .foregroundStyle(spotifyGreen)
-                                    }
-                                }
-                            }
-                            .frame(width: 40, height: 40)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(model.playback.title.isEmpty ? "Not Playing" : model.playback.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                Text(model.playback.artist.isEmpty ? "Spotify" : model.playback.artist)
-                                    .font(.caption)
-                                    .foregroundStyle(.white.opacity(0.68))
-                                    .lineLimit(1)
-                            }
-                            .frame(width: 170, alignment: .leading)
-                        }
-                        .contentShape(Rectangle())
+                        Image(systemName: "backward.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .frame(width: 42, height: 42)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
-                    .help("Open Mini Player")
+                    .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
 
-                    Divider()
-                        .frame(height: 24)
+                    Button {
+                        model.togglePlayPause()
+                    } label: {
+                        Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
 
-                    // Native 44pt Transport Controls
-                    HStack(spacing: 4) {
+                    Button {
+                        model.nextTrack()
+                    } label: {
+                        Image(systemName: "forward.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .frame(width: 42, height: 42)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+                }
+
+                // Center Recessed Now-Playing Capsule (with embedded progress bar + menu)
+                VStack(spacing: 4) {
+                    HStack(spacing: 10) {
+                        Button {
+                            model.toggleMiniPlayer()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Group {
+                                    if let artwork = model.artworkImage {
+                                        Image(uiImage: artwork)
+                                            .resizable()
+                                            .scaledToFill()
+                                    } else {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(.white.opacity(0.12))
+                                            Image(systemName: "music.note")
+                                                .font(.caption)
+                                                .foregroundStyle(spotifyGreen)
+                                        }
+                                    }
+                                }
+                                .frame(width: 36, height: 36)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(model.playback.title.isEmpty ? "Not Playing" : model.playback.title)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    Text(model.playback.artist.isEmpty ? "Spotify" : model.playback.artist)
+                                        .font(.caption2)
+                                        .foregroundStyle(.white.opacity(0.68))
+                                        .lineLimit(1)
+                                }
+                                .frame(width: 170, alignment: .leading)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                        .help("Open Mini Player")
+
                         Button {
                             model.toggleShuffle()
                         } label: {
                             Image(systemName: "shuffle")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(model.playback.isShuffled ? spotifyGreen : Color.white.opacity(0.8))
-                                .frame(width: 40, height: 40)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.highlight)
-
-                        Button {
-                            model.previousTrack()
-                        } label: {
-                            Image(systemName: "backward.end.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 42, height: 42)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.highlight)
-                        .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-
-                        Button {
-                            model.togglePlayPause()
-                        } label: {
-                            ZStack {
-                                Circle()
-                                    .fill(.white)
-                                    .frame(width: 38, height: 38)
-                                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .foregroundStyle(.black)
-                                    .offset(x: model.isPlaying ? 0 : 1)
-                            }
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.lift)
-                        .keyboardShortcut("p", modifiers: [.command, .shift])
-
-                        Button {
-                            model.nextTrack()
-                        } label: {
-                            Image(systemName: "forward.end.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 42, height: 42)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.highlight)
-                        .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-
-                        Button {
-                            model.toggleRepeat()
-                        } label: {
-                            Image(systemName: model.playback.repeatMode == "track" ? "repeat.1" : "repeat")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(model.playback.repeatMode != "off" ? spotifyGreen : Color.white.opacity(0.8))
-                                .frame(width: 40, height: 40)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .hoverEffect(.highlight)
-                    }
-
-                    Divider()
-                        .frame(height: 24)
-
-                    // Like, Reload, and Settings Menu
-                    HStack(spacing: 4) {
-                        Button {
-                            model.toggleLike()
-                        } label: {
-                            Image(systemName: model.playback.isLiked ? "checkmark.circle.fill" : "plus.circle")
-                                .font(.system(size: 18, weight: .medium))
-                                .foregroundStyle(model.playback.isLiked ? spotifyGreen : Color.white.opacity(0.85))
-                                .frame(width: 40, height: 40)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(model.playback.isShuffled ? spotifyGreen : Color.white.opacity(0.75))
+                                .frame(width: 32, height: 32)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
                         .hoverEffect(.highlight)
 
                         Menu {
-                            Section("Eye-Tracking Zoom (\(model.zoomPercentageText))") {
+                            Section("Navigation") {
                                 Button {
-                                    model.zoomIn()
+                                    model.goBack()
                                 } label: {
-                                    Label("Zoom In", systemImage: "plus.magnifyingglass")
+                                    Label("Back", systemImage: "chevron.left")
                                 }
-                                .keyboardShortcut("=", modifiers: .command)
+                                .disabled(!model.canGoBack)
+                                .keyboardShortcut("[", modifiers: .command)
 
                                 Button {
-                                    model.zoomOut()
+                                    model.goForward()
                                 } label: {
-                                    Label("Zoom Out", systemImage: "minus.magnifyingglass")
+                                    Label("Forward", systemImage: "chevron.right")
                                 }
-                                .keyboardShortcut("-", modifiers: .command)
+                                .disabled(!model.canGoForward)
+                                .keyboardShortcut("]", modifiers: .command)
 
                                 Button {
-                                    model.resetZoom()
+                                    model.reload()
                                 } label: {
-                                    Label("Reset Zoom (100%)", systemImage: "1.magnifyingglass")
+                                    Label("Reload Spotify", systemImage: "arrow.clockwise")
                                 }
-                                .keyboardShortcut("0", modifiers: .command)
+                                .keyboardShortcut("r", modifiers: .command)
                             }
 
-                            Section("Appearance & Page") {
+                            Section("Playback") {
+                                Button {
+                                    model.toggleRepeat()
+                                } label: {
+                                    Label(
+                                        "Repeat (\(model.playback.repeatMode.capitalized))",
+                                        systemImage: model.playback.repeatMode == "track" ? "repeat.1" : "repeat"
+                                    )
+                                }
+
+                                Button {
+                                    model.toggleLike()
+                                } label: {
+                                    Label(
+                                        model.playback.isLiked ? "Remove from Liked" : "Add to Liked",
+                                        systemImage: model.playback.isLiked ? "checkmark.circle.fill" : "plus.circle"
+                                    )
+                                }
+                            }
+
+                            Section("Eye-Tracking Zoom (\(model.zoomPercentageText))") {
+                                Button { model.zoomIn() } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
+                                    .keyboardShortcut("=", modifiers: .command)
+                                Button { model.zoomOut() } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }
+                                    .keyboardShortcut("-", modifiers: .command)
+                                Button { model.resetZoom() } label: { Label("Reset Zoom (100%)", systemImage: "1.magnifyingglass") }
+                                    .keyboardShortcut("0", modifiers: .command)
+                            }
+
+                            Section("Appearance & Account") {
                                 Button {
                                     model.toggleGlassMode()
                                 } label: {
@@ -305,15 +270,6 @@ struct ContentView: View {
                                 }
                                 .keyboardShortcut("g", modifiers: .command)
 
-                                Button {
-                                    model.reload()
-                                } label: {
-                                    Label("Reload Spotify", systemImage: "arrow.clockwise")
-                                }
-                                .keyboardShortcut("r", modifiers: .command)
-                            }
-
-                            Section("Account") {
                                 Button(role: .destructive) {
                                     showClearSessionAlert = true
                                 } label: {
@@ -321,58 +277,118 @@ struct ContentView: View {
                                 }
                             }
                         } label: {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.system(size: 18, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.85))
-                                .frame(width: 40, height: 40)
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.8))
+                                .frame(width: 32, height: 32)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
                         .hoverEffect(.highlight)
                     }
-                }
 
-                // Compact Interactive Scrub Bar across bottom of dock
-                HStack(spacing: 10) {
-                    Text(model.playback.positionText)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.7))
-                        .frame(minWidth: 32, alignment: .trailing)
-
+                    // Thin Embedded Scrub Progress Bar
                     GeometryReader { geo in
                         let width = max(geo.size.width, 1)
                         let fillWidth = width * CGFloat(model.playback.progress)
-
                         ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(.white.opacity(0.2))
-                                .frame(height: 5)
-                            Capsule()
-                                .fill(.white)
-                                .frame(width: max(fillWidth, 4), height: 5)
+                            Capsule().fill(.white.opacity(0.2)).frame(height: 3)
+                            Capsule().fill(.white.opacity(0.9)).frame(width: max(fillWidth, 3), height: 3)
                         }
                         .frame(maxHeight: .infinity)
                         .contentShape(Rectangle())
                         .gesture(
                             DragGesture(minimumDistance: 0)
                                 .onEnded { value in
-                                    let fraction = Double(value.location.x / width)
-                                    model.seek(to: fraction)
+                                    model.seek(to: Double(value.location.x / width))
                                 }
                         )
                     }
-                    .frame(height: 18)
+                    .frame(height: 10)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(.black.opacity(0.26))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(.white.opacity(0.14), lineWidth: 1)
+                        }
+                }
 
-                    Text(model.playback.durationText)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.7))
-                        .frame(minWidth: 32, alignment: .leading)
+                // Right Controls: Lyrics, Coverflow, Volume Popover
+                HStack(spacing: 4) {
+                    Button {
+                        model.toggleLyricsMode()
+                    } label: {
+                        Image(systemName: model.isLyricsMode ? "quote.bubble.fill" : "quote.bubble")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(
+                                !model.playback.hasLyrics && !model.isLyricsMode
+                                    ? Color.white.opacity(0.28)
+                                    : (model.isLyricsMode ? spotifyGreen : Color.white.opacity(0.88))
+                            )
+                            .frame(width: 42, height: 42)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .disabled(!model.playback.hasLyrics && !model.isLyricsMode)
+                    .keyboardShortcut("l", modifiers: .command)
+
+                    Button {
+                        model.toggleCoverflow()
+                    } label: {
+                        Image(systemName: model.isCoverflowMode ? "rectangle.stack.fill" : "rectangle.stack")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(model.isCoverflowMode ? spotifyGreen : Color.white.opacity(0.88))
+                            .frame(width: 42, height: 42)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+
+                    Button {
+                        showVolumePopover.toggle()
+                    } label: {
+                        Image(systemName: model.playback.volume <= 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .frame(width: 42, height: 42)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .popover(isPresented: $showVolumePopover) {
+                        HStack(spacing: 12) {
+                            Button {
+                                model.toggleMute()
+                            } label: {
+                                Image(systemName: model.playback.volume <= 0.01 ? "speaker.slash.fill" : "speaker.fill")
+                                    .frame(width: 34, height: 34)
+                            }
+                            .buttonStyle(.plain)
+
+                            Slider(
+                                value: Binding(
+                                    get: { model.playback.volume },
+                                    set: { model.setVolume(to: $0) }
+                                ),
+                                in: 0...1
+                            )
+                            .frame(width: 160)
+
+                            Image(systemName: "speaker.wave.3.fill")
+                                .font(.caption)
+                        }
+                        .padding(16)
+                    }
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .frame(width: 660)
-            .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .glassBackgroundEffect(in: Capsule())
         }
         .alert("Sign Out & Clear Session?", isPresented: $showClearSessionAlert) {
             Button("Cancel", role: .cancel) {}
@@ -384,25 +400,21 @@ struct ContentView: View {
         }
     }
 
-    private func tabButton(title: String, icon: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+    private func railIconButton(icon: String, isSelected: Bool, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .semibold))
-                Text(title)
-                    .font(.caption2.weight(.medium))
-            }
-            .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.72))
-            .frame(width: 60, height: 52)
-            .background {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(.white.opacity(0.18))
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.75))
+                .frame(width: 44, height: 44)
+                .background {
+                    if isSelected {
+                        Circle().fill(.white.opacity(0.24))
+                    }
                 }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
+        .help(help)
     }
 }

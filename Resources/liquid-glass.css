@@ -1,12 +1,12 @@
 /* ==========================================================================
-   VisionSpotify — Apple Music visionOS Spatial Redesign (Audited)
-   - Preserves Spotify's single OverlayScrollbars scroll container so
-     virtualized lists & lazy-loaded shelves render 100% of items smoothly
-   - Strips disconnected fixed/hero solid backgrounds
-   - Zero horizontal scroll, zero giant gaps, zero web chrome
+   VisionSpotify — Apple Music for visionOS Split-Glass Redesign
+   - Matches Apple Music visionOS: darker translucent Left Library Sidebar +
+     brighter translucent Right Main Content Grid
+   - Native Left Capsule Icon Rail + Native Bottom Capsule Dock handle chrome
+   - Single OverlayScrollbars viewport preserved so 100% of items render smoothly
    ========================================================================== */
 
-/* 1. Hide web-only clutter, upsells, legal footers, and redundant sidebars */
+/* 1. Hide web-only clutter, upsells, legal footers, and right panel */
 a[href*="/download"],
 a[href*="/premium"],
 button[data-testid="upgrade-button"],
@@ -17,8 +17,6 @@ button[data-testid="upgrade-button"],
 .Root__top-container [aria-label="Install App"],
 .Root__top-container [aria-label="Explore Premium"],
 #onetrust-consent-sdk,
-html[data-vision-glass="true"] .Root__nav-bar,
-html[data-vision-glass="true"] [data-testid="left-sidebar"],
 html[data-vision-glass="true"] .Root__right-sidebar,
 html[data-vision-glass="true"] [data-testid="right-sidebar"] {
     display: none !important;
@@ -38,12 +36,12 @@ html[data-vision-glass="true"] footer[data-testid="now-playing-bar"] {
     z-index: -1 !important;
 }
 
-/* Keep top bar minimal & transparent; hide redundant Home icon (Left Rail handles it) */
+/* Keep top bar clean & minimal (Search input sits right below header like Apple Music) */
 html[data-vision-glass="true"] [data-testid="global-nav-bar"] {
     background: transparent !important;
     background-color: transparent !important;
-    padding: 8px 20px 4px 20px !important;
-    min-height: 48px !important;
+    padding: 12px 24px 6px 24px !important;
+    min-height: 52px !important;
 }
 
 html[data-vision-glass="true"] [data-testid="home-button"],
@@ -51,34 +49,33 @@ html[data-vision-glass="true"] [data-testid="global-nav-bar"] a[href="/"] {
     display: none !important;
 }
 
-/* 2. Core Tokens — Ultra-Low-Opacity Liquid Glass + SF Pro */
+/* 2. Core Tokens — Low-Opacity Apple Music visionOS Glass + SF Pro */
 html[data-vision-glass="true"],
 html[data-vision-glass="true"] .encore-dark-theme,
 html[data-vision-glass="true"] .encore-base-set,
 html[data-vision-glass="true"] .encore-bright-accent-set {
-    --lg-hairline: rgba(255, 255, 255, 0.09);
-    --lg-specular: inset 0 1px 0.5px rgba(255, 255, 255, 0.24);
+    --lg-hairline: rgba(255, 255, 255, 0.11);
+    --lg-specular: inset 0 1px 0.5px rgba(255, 255, 255, 0.22);
     --panel-gap: 0px !important;
 
     --background-base: transparent !important;
-    --background-highlight: rgba(255, 255, 255, 0.08) !important;
-    --background-press: rgba(255, 255, 255, 0.14) !important;
+    --background-highlight: rgba(255, 255, 255, 0.09) !important;
+    --background-press: rgba(255, 255, 255, 0.16) !important;
     --background-elevated-base: rgba(255, 255, 255, 0.06) !important;
-    --background-elevated-highlight: rgba(255, 255, 255, 0.12) !important;
-    --background-elevated-press: rgba(255, 255, 255, 0.16) !important;
-    --background-tinted-base: rgba(255, 255, 255, 0.06) !important;
-    --background-tinted-highlight: rgba(255, 255, 255, 0.12) !important;
-    --background-tinted-press: rgba(255, 255, 255, 0.16) !important;
+    --background-elevated-highlight: rgba(255, 255, 255, 0.13) !important;
+    --background-elevated-press: rgba(255, 255, 255, 0.18) !important;
+    --background-tinted-base: rgba(255, 255, 255, 0.07) !important;
+    --background-tinted-highlight: rgba(255, 255, 255, 0.14) !important;
+    --background-tinted-press: rgba(255, 255, 255, 0.18) !important;
     --background-unsafe-for-small-text-base: transparent !important;
     --text-base: rgba(255, 255, 255, 0.96) !important;
     --text-subdued: rgba(255, 255, 255, 0.68) !important;
-    --essential-subdued: rgba(255, 255, 255, 0.54) !important;
+    --essential-subdued: rgba(255, 255, 255, 0.55) !important;
     --encore-body-font-stack: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif !important;
     --encore-title-font-stack: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif !important;
 }
 
-/* 3. Preserve Spotify's Single Grid + Single Scroll Container Architecture
-   (Fixes weird scrolling, missing lazy-loaded items, and layout gaps!) */
+/* 3. Apple Music Split-Glass Grid (256px Darker Glass Sidebar + Main Glass Canvas) */
 html[data-vision-glass="true"],
 html[data-vision-glass="true"] body,
 html[data-vision-glass="true"] #main {
@@ -96,15 +93,35 @@ html[data-vision-glass="true"] .Root__top-container {
     background-color: transparent !important;
     display: grid !important;
     grid-template-areas:
-        "global-nav"
-        "main-view" !important;
-    grid-template-columns: minmax(0, 1fr) !important;
+        "left-sidebar global-nav"
+        "left-sidebar main-view" !important;
+    grid-template-columns: 256px minmax(0, 1fr) !important;
     grid-template-rows: auto minmax(0, 1fr) !important;
     gap: 0 !important;
     padding: 0 !important;
     width: 100vw !important;
     height: 100vh !important;
     overflow: hidden !important;
+}
+
+/* Darker Translucent Left Library Sidebar (matches Image 1!) */
+html[data-vision-glass="true"] .Root__nav-bar,
+html[data-vision-glass="true"] [data-testid="left-sidebar"] {
+    grid-area: left-sidebar !important;
+    background: rgba(0, 0, 0, 0.22) !important;
+    border-right: 1px solid var(--lg-hairline) !important;
+    border-radius: 0 !important;
+    width: 256px !important;
+    min-width: 256px !important;
+    max-width: 256px !important;
+    height: 100% !important;
+    overflow: hidden !important;
+}
+
+html[data-vision-glass="true"] [data-testid="left-sidebar"] > div,
+html[data-vision-glass="true"] [data-testid="your-library-section"] {
+    background: transparent !important;
+    background-color: transparent !important;
 }
 
 html[data-vision-glass="true"] .Root__main-view {
@@ -120,7 +137,7 @@ html[data-vision-glass="true"] .Root__main-view {
     overflow: hidden !important;
 }
 
-/* Let Spotify's own OverlayScrollbars viewport be the ONE AND ONLY vertical scroller */
+/* Preserve Spotify's single OverlayScrollbars viewport so lazy rendering works 100% */
 html[data-vision-glass="true"] .main-view-container,
 html[data-vision-glass="true"] .main-view-container__scroll-node {
     background: transparent !important;
@@ -138,8 +155,7 @@ html[data-vision-glass="true"] .main-view-container__scroll-node > [data-overlay
     -webkit-overflow-scrolling: touch !important;
 }
 
-/* Strip disconnected / non-scrolling hero color blocks & solid page surfaces
-   (Preserves Search genre card colors & green play buttons!) */
+/* Strip disconnected hero color blocks (preserves Search genre tiles & green play buttons) */
 html[data-vision-glass="true"] .Root__main-view main,
 html[data-vision-glass="true"] .main-view-container__scroll-node-child,
 html[data-vision-glass="true"] .main-view-container__mh-footer-container,
@@ -159,14 +175,13 @@ html[data-vision-glass="true"] [data-testid="search-page"] {
     background-image: none !important;
 }
 
-/* Prevent horizontal overflow inside main content without breaking virtualization */
 html[data-vision-glass="true"] .main-view-container__scroll-node-child {
-    padding: 0 20px 28px 20px !important;
+    padding: 0 24px 32px 24px !important;
     max-width: 100% !important;
     box-sizing: border-box !important;
 }
 
-/* 4. Instant Tap Response (No 300ms Delay, No Hover Hit-Box Shift) */
+/* 4. Instant Tap Response (Zero 300ms Delay, Zero Hover Hit-Box Shift) */
 html[data-vision-glass="true"] button,
 html[data-vision-glass="true"] a,
 html[data-vision-glass="true"] [role="button"],
@@ -177,47 +192,38 @@ html[data-vision-glass="true"] [data-testid="card-click-handler"] {
     -webkit-tap-highlight-color: transparent !important;
 }
 
-/* 5. Apple Music visionOS Section Headers */
-html[data-vision-glass="true"] h1 {
+/* 5. Apple Music Typography */
+html[data-vision-glass="true"] h1,
+html[data-vision-glass="true"] h2 {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif !important;
     letter-spacing: -0.025em !important;
     font-weight: 700 !important;
     color: rgba(255, 255, 255, 0.96) !important;
 }
 
-html[data-vision-glass="true"] h2 {
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif !important;
-    letter-spacing: -0.02em !important;
-    font-weight: 700 !important;
-    color: rgba(255, 255, 255, 0.94) !important;
-}
-
-/* 6. Liquid Glass Search Pill */
+/* 6. Recessed Frosted Search Bar (matches Image 1!) */
 html[data-vision-glass="true"] [data-testid="search-input"],
 html[data-vision-glass="true"] form[role="search"] {
-    background: rgba(255, 255, 255, 0.08) !important;
-    -webkit-backdrop-filter: blur(28px) saturate(180%) !important;
-    backdrop-filter: blur(28px) saturate(180%) !important;
-    border: 1px solid rgba(255, 255, 255, 0.18) !important;
-    border-radius: 9999px !important;
-    box-shadow: var(--lg-specular) !important;
+    background: rgba(0, 0, 0, 0.22) !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    border-radius: 12px !important;
     color: #ffffff !important;
     max-width: 100% !important;
 }
 
 html[data-vision-glass="true"] form[role="search"]:focus-within {
-    background: rgba(255, 255, 255, 0.14) !important;
-    border-color: rgba(255, 255, 255, 0.36) !important;
+    background: rgba(0, 0, 0, 0.30) !important;
+    border-color: rgba(255, 255, 255, 0.32) !important;
 }
 
-/* 7. Filter Chips — Apple Segmented Pill Style */
+/* 7. Filter Chips */
 html[data-vision-glass="true"] button[role="checkbox"],
 html[data-vision-glass="true"] button[role="tab"],
 html[data-vision-glass="true"] [data-testid="chip"] {
     background: rgba(255, 255, 255, 0.08) !important;
     border: 1px solid rgba(255, 255, 255, 0.14) !important;
     border-radius: 9999px !important;
-    color: rgba(255, 255, 255, 0.90) !important;
+    color: rgba(255, 255, 255, 0.92) !important;
 }
 
 html[data-vision-glass="true"] button[role="checkbox"][aria-checked="true"],
@@ -227,49 +233,45 @@ html[data-vision-glass="true"] button[role="tab"][aria-selected="true"] {
     border-color: transparent !important;
 }
 
-/* 8. Responsive Vertical-Wrapping Grids (Override Spotify's grid-auto-rows: 0 clipping!) */
+/* 8. 4-Column Apple Music Album Artwork Grid (Zero Horizontal Scroll, Zero Row-2 Clipping!) */
 html[data-vision-glass="true"] [data-testid="grid-container"] {
     display: grid !important;
-    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)) !important;
+    grid-template-columns: repeat(auto-fill, minmax(182px, 1fr)) !important;
     grid-template-rows: auto !important;
     grid-auto-rows: auto !important;
-    gap: 16px !important;
+    gap: 20px !important;
     width: 100% !important;
     max-width: 100% !important;
     min-width: 0 !important;
     overflow: visible !important;
 }
 
-/* Keep shelf sections tight vertically without giant gaps */
 html[data-vision-glass="true"] section[data-testid="component-shelf"] {
     margin-bottom: 24px !important;
     min-height: 0 !important;
 }
 
-/* Floating Artwork Cards — No Heavy Boxes */
+/* Clean Floating Artwork Cards (No Gray Boxes, matches Image 1!) */
 html[data-vision-glass="true"] [data-testid="card-click-handler"],
 html[data-vision-glass="true"] [data-testid="herocard-click-handler"],
 html[data-vision-glass="true"] .Card {
     background: transparent !important;
     border: 1px solid transparent !important;
-    border-radius: 18px !important;
-    padding: 8px !important;
-    transition: background 0.15s ease, border-color 0.15s ease !important;
+    border-radius: 16px !important;
+    padding: 6px !important;
+    transition: background 0.15s ease !important;
 }
 
 html[data-vision-glass="true"] [data-testid="card-click-handler"]:hover,
 html[data-vision-glass="true"] [data-testid="herocard-click-handler"]:hover,
 html[data-vision-glass="true"] .Card:hover {
     background: rgba(255, 255, 255, 0.10) !important;
-    border-color: rgba(255, 255, 255, 0.20) !important;
 }
 
-/* Home Top Shortcut Pills */
 html[data-vision-glass="true"] [data-testid="shortcut"] {
     background: rgba(255, 255, 255, 0.08) !important;
     border: 1px solid rgba(255, 255, 255, 0.14) !important;
-    border-radius: 16px !important;
-    box-shadow: var(--lg-specular) !important;
+    border-radius: 14px !important;
     transition: background 0.15s ease !important;
 }
 
@@ -277,14 +279,25 @@ html[data-vision-glass="true"] [data-testid="shortcut"]:hover {
     background: rgba(255, 255, 255, 0.16) !important;
 }
 
-/* Crisp Rounded Apple Music Album Artwork */
 html[data-vision-glass="true"] [data-testid="card-image"],
 html[data-vision-glass="true"] [data-testid="cover-art-image"] {
-    border-radius: 14px !important;
-    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.26) !important;
+    border-radius: 12px !important;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24) !important;
 }
 
-/* 9. Apple Music Style Track Rows */
+/* 9. Sidebar Playlist Rows + Tracklist Rows */
+html[data-vision-glass="true"] [data-testid="left-sidebar"] [role="listitem"] > div,
+html[data-vision-glass="true"] [data-testid="rootlist-item"] {
+    background: transparent !important;
+    border-radius: 12px !important;
+    transition: background 0.15s ease !important;
+}
+
+html[data-vision-glass="true"] [data-testid="left-sidebar"] [role="listitem"] > div:hover,
+html[data-vision-glass="true"] [data-testid="rootlist-item"]:hover {
+    background: rgba(255, 255, 255, 0.14) !important;
+}
+
 html[data-vision-glass="true"] [data-testid="tracklist-row"] {
     background: transparent !important;
     border-radius: 12px !important;
@@ -305,7 +318,6 @@ html[data-vision-glass="true"] [role="dialog"] {
     backdrop-filter: blur(40px) saturate(190%) !important;
     border: 1px solid rgba(255, 255, 255, 0.20) !important;
     border-radius: 20px !important;
-    box-shadow: var(--lg-specular), 0 18px 42px rgba(0, 0, 0, 0.35) !important;
 }
 
 /* 11. Subtle visionOS Scrollbars */
@@ -324,6 +336,13 @@ html[data-vision-glass="true"] ::-webkit-scrollbar-thumb {
 }
 
 /* 12. Ambient Lyrics Mode */
+html[data-vision-lyrics="true"] .Root__top-container {
+    grid-template-areas: "main-view" !important;
+    grid-template-columns: 1fr !important;
+}
+
+html[data-vision-lyrics="true"] .Root__nav-bar,
+html[data-vision-lyrics="true"] [data-testid="left-sidebar"],
 html[data-vision-lyrics="true"] [data-testid="global-nav-bar"] {
     display: none !important;
 }

@@ -2,6 +2,14 @@ import MediaPlayer
 import UIKit
 import WebKit
 
+struct CoverflowItem: Identifiable, Equatable, Hashable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let artworkURL: String
+    let href: String
+}
+
 struct SpotifyPlaybackState: Equatable {
     var title: String = ""
     var artist: String = ""
@@ -15,6 +23,7 @@ struct SpotifyPlaybackState: Equatable {
     var hasLyrics: Bool = false
     var lyricsLines: [String] = []
     var activeLyricIndex: Int = -1
+    var coverflowItems: [CoverflowItem] = []
     var positionText: String = "0:00"
     var durationText: String = "0:00"
     var progress: Double = 0.0
@@ -241,6 +250,16 @@ final class SpotifyMediaBridge {
         let hasLyrics = (dict["hasLyrics"] as? Bool) ?? false
         let lyricsLines = (dict["lyricsLines"] as? [String]) ?? []
         let activeLyricIndex = (dict["activeLyricIndex"] as? Int) ?? -1
+        let rawCoverflow = (dict["coverflowItems"] as? [[String: Any]]) ?? []
+        let coverflowItems: [CoverflowItem] = rawCoverflow.compactMap { item in
+            guard let title = item["title"] as? String, !title.isEmpty,
+                  let artworkURL = item["artworkURL"] as? String, !artworkURL.isEmpty,
+                  let href = item["href"] as? String, !href.isEmpty else {
+                return nil
+            }
+            let subtitle = (item["subtitle"] as? String) ?? ""
+            return CoverflowItem(id: href, title: title, subtitle: subtitle, artworkURL: artworkURL, href: href)
+        }
         let positionText = (dict["positionText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
         let durationText = (dict["durationText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
         let progress = (dict["progress"] as? Double) ?? 0.0
@@ -259,6 +278,7 @@ final class SpotifyMediaBridge {
             hasLyrics: hasLyrics,
             lyricsLines: lyricsLines,
             activeLyricIndex: activeLyricIndex,
+            coverflowItems: coverflowItems,
             positionText: positionText.isEmpty ? "0:00" : positionText,
             durationText: durationText.isEmpty ? "0:00" : durationText,
             progress: max(0.0, min(1.0, progress)),
@@ -501,10 +521,37 @@ final class SpotifyMediaBridge {
             const volInput = document.querySelector('[data-testid="volume-bar"] input[type="range"]');
             const volume = volInput ? Math.min(1, Math.max(0, parseFloat(volInput.value) || 0)) : 0.75;
 
+            // Scrape visible playlists/albums/mixes for 3D Spatial Coverflow
+            const coverflowItems = [];
+            const seenHrefs = new Set();
+            const cardNodes = document.querySelectorAll('[data-testid="card-click-handler"], [data-testid="shortcut"], [data-testid="herocard-click-handler"]');
+            for (const card of cardNodes) {
+                if (coverflowItems.length >= 24) break;
+                const container = card.closest('[role="group"], [data-testid="grid-container"] > div, li') || card.parentElement || card;
+                const link = container.querySelector('a[href*="/playlist/"], a[href*="/album/"], a[href*="/artist/"], a[href*="/collection/"]')
+                    || card.querySelector('a[href]');
+                const img = container.querySelector('img[src^="https://"]');
+                if (!link || !img) continue;
+                const href = link.getAttribute('href') || '';
+                if (!href || seenHrefs.has(href)) continue;
+                seenHrefs.add(href);
+                const titleEl = container.querySelector('a[title], p[data-encore-id="text"], [data-testid="card-title"]') || link;
+                const titleText = (titleEl.getAttribute('title') || titleEl.textContent || '').trim();
+                if (!titleText) continue;
+                const subEl = container.querySelector('div[data-encore-id="text"]:not(:first-child), span[data-encore-id="text"]');
+                const subtitleText = (subEl && subEl.textContent && subEl.textContent.trim() !== titleText) ? subEl.textContent.trim() : '';
+                coverflowItems.push({
+                    title: titleText,
+                    subtitle: subtitleText,
+                    artworkURL: img.getAttribute('src') || '',
+                    href: href
+                });
+            }
+
             const payload = {
                 title, artist, album, contextName, artworkURL,
                 isPlaying, isShuffled, repeatMode, isLiked,
-                hasLyrics, lyricsLines, activeLyricIndex,
+                hasLyrics, lyricsLines, activeLyricIndex, coverflowItems,
                 positionText, durationText, progress, volume
             };
             const serialized = JSON.stringify(payload);
