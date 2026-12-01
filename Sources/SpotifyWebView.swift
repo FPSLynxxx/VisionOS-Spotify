@@ -182,14 +182,24 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     func toggleMiniPlayer() {
-        if !isMiniPlayer && isLyricsMode {
+        let nextMini = !isMiniPlayer
+        if nextMini && isLyricsMode {
             isLyricsMode = false
         }
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-            isMiniPlayer.toggle()
+
+        // Request visionOS window geometry update immediately before SwiftUI transition
+        // so the window resizes without waiting for spring layout settlement.
+        applyWindowGeometry(miniPlayer: nextMini)
+
+        withAnimation(.easeOut(duration: 0.16)) {
+            isMiniPlayer = nextMini
         }
-        applyWindowGeometry(miniPlayer: isMiniPlayer)
+
         applyVisualModes()
+        if !nextMini {
+            webView?.setNeedsLayout()
+            webView?.layoutIfNeeded()
+        }
     }
 
     func toggleLyricsMode() {
@@ -220,7 +230,9 @@ final class SpotifyWebViewModel: ObservableObject {
     func applyWindowGeometry(miniPlayer: Bool) {
         let targetSize = miniPlayer ? Self.miniPlayerWindowSize : Self.fullWindowSize
         let minSize = miniPlayer ? Self.miniPlayerWindowSize : Self.fullWindowMinSize
-        if let windowScene = webView?.window?.windowScene {
+        let scene = webView?.window?.windowScene
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        if let windowScene = scene {
             let preferences = UIWindowScene.GeometryPreferences.Vision(size: targetSize)
             preferences.minimumSize = minSize
             windowScene.requestGeometryUpdate(preferences) { error in
