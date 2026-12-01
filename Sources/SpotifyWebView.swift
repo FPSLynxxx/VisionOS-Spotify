@@ -9,7 +9,7 @@ final class SpotifyWebViewModel: ObservableObject {
     static let lyricsURL = URL(string: "https://open.spotify.com/lyrics")!
     static let fullWindowSize = CGSize(width: 1280, height: 800)
     static let fullWindowMinSize = CGSize(width: 720, height: 540)
-    static let miniPlayerWindowSize = CGSize(width: 500, height: 600)
+    static let miniPlayerWindowSize = CGSize(width: 500, height: 620)
 
     private enum DefaultsKey {
         static let lastURL = "VisionSpotify.lastURL"

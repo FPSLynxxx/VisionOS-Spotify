@@ -66,17 +66,36 @@ final class SpotifyMediaBridge {
         clickSpotifyButton(testId: "control-button-skip-back")
     }
 
+    private static let clickHelperJS = """
+    function __visionClick(el) {
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        const opts = {
+            bubbles: true,
+            cancelable: true,
+            view: window,
+            clientX: rect.left + rect.width / 2,
+            clientY: rect.top + rect.height / 2,
+            button: 0
+        };
+        el.dispatchEvent(new PointerEvent('pointerdown', opts));
+        el.dispatchEvent(new MouseEvent('mousedown', opts));
+        el.dispatchEvent(new PointerEvent('pointerup', opts));
+        el.dispatchEvent(new MouseEvent('mouseup', opts));
+        el.click();
+    }
+    """
+
     func toggleShuffle() {
         let js = """
         (function() {
+            \(Self.clickHelperJS)
             const bar = document.querySelector('footer[data-testid="now-playing-bar"], .Root__now-playing-bar') || document;
             const btn = bar.querySelector('button[data-testid="control-button-shuffle"]')
                 || bar.querySelector('button[aria-label*="shuffle" i]')
                 || document.querySelector('button[data-testid="control-button-shuffle"]')
                 || document.querySelector('button[aria-label*="shuffle" i]');
-            if (!btn) return;
-            btn.focus();
-            btn.click();
+            __visionClick(btn);
         })();
         """
         webView?.evaluateJavaScript(js, completionHandler: nil)
@@ -85,14 +104,13 @@ final class SpotifyMediaBridge {
     func toggleRepeat() {
         let js = """
         (function() {
+            \(Self.clickHelperJS)
             const bar = document.querySelector('footer[data-testid="now-playing-bar"], .Root__now-playing-bar') || document;
             const btn = bar.querySelector('button[data-testid="control-button-repeat"]')
                 || bar.querySelector('button[aria-label*="repeat" i]')
                 || document.querySelector('button[data-testid="control-button-repeat"]')
                 || document.querySelector('button[aria-label*="repeat" i]');
-            if (!btn) return;
-            btn.focus();
-            btn.click();
+            __visionClick(btn);
         })();
         """
         webView?.evaluateJavaScript(js, completionHandler: nil)
@@ -101,10 +119,11 @@ final class SpotifyMediaBridge {
     func toggleLike() {
         let js = """
         (function() {
+            \(Self.clickHelperJS)
             const bar = document.querySelector('footer[data-testid="now-playing-bar"], .Root__now-playing-bar');
             const btn = (bar && bar.querySelector('button[data-testid="add-button"]'))
                 || document.querySelector('button[data-testid="add-button"]');
-            if (btn) btn.click();
+            __visionClick(btn);
         })();
         """
         webView?.evaluateJavaScript(js, completionHandler: nil)
@@ -321,8 +340,9 @@ final class SpotifyMediaBridge {
     private func clickSpotifyButton(testId: String) {
         let js = """
         (function() {
+            \(Self.clickHelperJS)
             const btn = document.querySelector('button[data-testid="\(testId)"]');
-            if (btn) btn.click();
+            __visionClick(btn);
         })();
         """
         webView?.evaluateJavaScript(js, completionHandler: nil)

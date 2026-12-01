@@ -13,9 +13,8 @@ struct MiniPlayerView: View {
     var body: some View {
         VStack(spacing: 14) {
             // Top Row: Floating Album Card + Right-Side Vertical Liquid Glass Volume Slider
-            // No outer window background — only the floating elements themselves.
             HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Text(contextHeading)
                             .font(.subheadline.weight(.bold))
@@ -28,10 +27,13 @@ struct MiniPlayerView: View {
                             model.toggleMiniPlayer()
                         } label: {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.85))
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.88))
+                                .frame(width: 40, height: 40)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
                         .help("Return to Full Player (⌘M)")
                     }
 
@@ -63,8 +65,8 @@ struct MiniPlayerView: View {
                     }
                     .shadow(color: .black.opacity(0.28), radius: 16, y: 8)
 
-                    // Track Title, Artist, and Action Buttons
-                    HStack(alignment: .center, spacing: 12) {
+                    // Track Title, Artist, and 44pt Eye-Tracking Action Buttons
+                    HStack(alignment: .center, spacing: 8) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(model.playback.title.isEmpty ? "Not Playing" : model.playback.title)
                                 .font(.title3.weight(.bold))
@@ -77,27 +79,33 @@ struct MiniPlayerView: View {
                                 .lineLimit(1)
                         }
 
-                        Spacer(minLength: 8)
+                        Spacer(minLength: 4)
 
-                        HStack(spacing: 14) {
+                        HStack(spacing: 4) {
                             Button {
                                 model.toggleMiniPlayer()
                             } label: {
                                 Image(systemName: "xmark")
-                                    .font(.system(size: 18, weight: .regular))
-                                    .foregroundStyle(.white.opacity(0.8))
+                                    .font(.system(size: 18, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
+                            .hoverEffect(.highlight)
                             .help("Exit Mini Player")
 
                             Button {
                                 model.toggleLike()
                             } label: {
                                 Image(systemName: model.playback.isLiked ? "checkmark.circle.fill" : "plus.circle")
-                                    .font(.system(size: 22, weight: .regular))
-                                    .foregroundStyle(model.playback.isLiked ? spotifyGreen : Color.white.opacity(0.88))
+                                    .font(.system(size: 22, weight: .medium))
+                                    .foregroundStyle(model.playback.isLiked ? spotifyGreen : Color.white.opacity(0.9))
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
+                            .hoverEffect(.highlight)
                             .help(model.playback.isLiked ? "Remove from Liked Songs" : "Add to Liked Songs")
                         }
                     }
@@ -109,32 +117,38 @@ struct MiniPlayerView: View {
                 verticalVolumePill
             }
 
-            // Bottom Wider Liquid Glass Transport & Scrub Bar
-            VStack(spacing: 12) {
-                HStack(spacing: 26) {
+            // Bottom Wider Liquid Glass Transport & Scrub Bar (44pt+ visionOS hit targets)
+            VStack(spacing: 10) {
+                HStack(spacing: 14) {
                     Button {
                         model.toggleShuffle()
                     } label: {
                         VStack(spacing: 4) {
                             Image(systemName: "shuffle")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(model.playback.isShuffled ? spotifyGreen : Color.white.opacity(0.78))
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(model.playback.isShuffled ? spotifyGreen : Color.white.opacity(0.82))
                             Circle()
                                 .fill(model.playback.isShuffled ? spotifyGreen : Color.clear)
                                 .frame(width: 4, height: 4)
                         }
+                        .frame(width: 48, height: 48)
+                        .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                     .help("Shuffle")
 
                     Button {
                         model.previousTrack()
                     } label: {
                         Image(systemName: "backward.end.fill")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.92))
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.94))
+                            .frame(width: 48, height: 48)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                     .help("Previous Track")
 
                     Button {
@@ -143,25 +157,31 @@ struct MiniPlayerView: View {
                         ZStack {
                             Circle()
                                 .fill(.white)
-                                .frame(width: 44, height: 44)
+                                .frame(width: 48, height: 48)
                                 .shadow(color: .white.opacity(0.25), radius: 8)
                             Image(systemName: model.playback.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 18, weight: .bold))
+                                .font(.system(size: 19, weight: .bold))
                                 .foregroundStyle(.black)
                                 .offset(x: model.playback.isPlaying ? 0 : 1.5)
                         }
+                        .frame(width: 54, height: 54)
+                        .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.lift)
                     .help("Play / Pause")
 
                     Button {
                         model.nextTrack()
                     } label: {
                         Image(systemName: "forward.end.fill")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.92))
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.94))
+                            .frame(width: 48, height: 48)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                     .help("Next Track")
 
                     Button {
@@ -169,18 +189,21 @@ struct MiniPlayerView: View {
                     } label: {
                         VStack(spacing: 4) {
                             Image(systemName: model.playback.repeatMode == "track" ? "repeat.1" : "repeat")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(model.playback.repeatMode != "off" ? spotifyGreen : Color.white.opacity(0.78))
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(model.playback.repeatMode != "off" ? spotifyGreen : Color.white.opacity(0.82))
                             Circle()
                                 .fill(model.playback.repeatMode != "off" ? spotifyGreen : Color.clear)
                                 .frame(width: 4, height: 4)
                         }
+                        .frame(width: 48, height: 48)
+                        .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
                     .help("Repeat")
                 }
 
-                // Timestamps + Interactive Progress Bar
+                // Timestamps + Generous 28pt-tall Interactive Scrub Bar
                 HStack(spacing: 12) {
                     Text(model.playback.positionText)
                         .font(.caption2.monospacedDigit())
@@ -194,11 +217,11 @@ struct MiniPlayerView: View {
                         ZStack(alignment: .leading) {
                             Capsule()
                                 .fill(.white.opacity(0.22))
-                                .frame(height: 5)
+                                .frame(height: 6)
 
                             Capsule()
                                 .fill(.white)
-                                .frame(width: max(fillWidth, 4), height: 5)
+                                .frame(width: max(fillWidth, 6), height: 6)
                         }
                         .frame(maxHeight: .infinity)
                         .contentShape(Rectangle())
@@ -210,7 +233,7 @@ struct MiniPlayerView: View {
                                 }
                         )
                     }
-                    .frame(height: 18)
+                    .frame(height: 28)
 
                     Text(model.playback.durationText)
                         .font(.caption2.monospacedDigit())
@@ -219,12 +242,12 @@ struct MiniPlayerView: View {
                 }
             }
             .padding(.horizontal, 22)
-            .padding(.vertical, 16)
+            .padding(.vertical, 14)
             .frame(width: 470)
             .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
         .padding(10)
-        .frame(minWidth: 500, minHeight: 600)
+        .frame(minWidth: 500, minHeight: 620)
     }
 
     private var contextHeading: String {
@@ -238,10 +261,11 @@ struct MiniPlayerView: View {
     }
 
     private var verticalVolumePill: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 8) {
             Image(systemName: "speaker.wave.3.fill")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 36, height: 28)
 
             GeometryReader { geo in
                 let height = max(geo.size.height, 1)
@@ -250,11 +274,11 @@ struct MiniPlayerView: View {
                 ZStack(alignment: .bottom) {
                     Capsule()
                         .fill(.white.opacity(0.22))
-                        .frame(width: 8)
+                        .frame(width: 10)
 
                     Capsule()
                         .fill(.white)
-                        .frame(width: 8, height: max(fillHeight, 6))
+                        .frame(width: 10, height: max(fillHeight, 8))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -271,7 +295,7 @@ struct MiniPlayerView: View {
                         }
                 )
             }
-            .frame(width: 28, height: 240)
+            .frame(width: 38, height: 230)
 
             Button {
                 model.toggleMute()
@@ -279,12 +303,15 @@ struct MiniPlayerView: View {
                 Image(systemName: displayedVolume <= 0.01 ? "speaker.slash.fill" : "speaker.fill")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(displayedVolume <= 0.01 ? Color.red.opacity(0.9) : Color.white.opacity(0.85))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .hoverEffect(.highlight)
             .help(displayedVolume <= 0.01 ? "Unmute" : "Mute")
         }
-        .padding(.vertical, 16)
-        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+        .padding(.horizontal, 8)
         .glassBackgroundEffect(in: Capsule())
     }
 }
