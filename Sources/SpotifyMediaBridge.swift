@@ -129,6 +129,8 @@ struct SpotifyPlaybackState: Equatable {
     var isLoggedIn: Bool = true
     /// Current in-page route, e.g. "/playlist/37i9dQ…".
     var pagePath: String = ""
+    /// Route of what's playing: the "Playing from" playlist/album/collection, else the song's album.
+    var contextPath: String = ""
     /// Tracklist rows collected for `pagePath` (empty on non-tracklist pages).
     var tracks: [SpotifyTrack] = []
 
@@ -404,6 +406,7 @@ final class SpotifyMediaBridge {
         let userName = (dict["userName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isLoggedIn = (dict["isLoggedIn"] as? Bool) ?? true
         let pagePath = (dict["pagePath"] as? String) ?? ""
+        let contextPath = (dict["contextPath"] as? String) ?? ""
         let tracks: [SpotifyTrack] = ((dict["tracks"] as? [[String: Any]]) ?? []).compactMap { row in
             guard let rowIndex = row["rowIndex"] as? Int,
                   let title = row["title"] as? String, !title.isEmpty else { return nil }
@@ -437,6 +440,7 @@ final class SpotifyMediaBridge {
             userName: userName,
             isLoggedIn: isLoggedIn,
             pagePath: pagePath,
+            contextPath: contextPath,
             tracks: tracks
         )
 
@@ -788,10 +792,15 @@ final class SpotifyMediaBridge {
                 if (imgEl) artworkURL = imgEl.getAttribute('src') || '';
             }
 
+            // "Playing from" header of the Now Playing view (verified: first playlist/album/collection
+            // link in the aside); when that view is closed, fall back to the playing song's album.
+            const nowPlayingView = document.querySelector('aside[aria-label="Now playing view"]');
             const contextEl = document.querySelector('[data-testid="context-link"]')
-                || document.querySelector('[data-testid="now-playing-view"] a[href*="/playlist/"]')
-                || document.querySelector('[data-testid="now-playing-view"] a[href*="/album/"]');
+                || (nowPlayingView && Array.from(nowPlayingView.querySelectorAll('a[href]'))
+                    .find(a => /^\\/(playlist|album|collection)\\//.test(a.getAttribute('href'))));
             const contextName = (contextEl && contextEl.textContent) ? contextEl.textContent.trim() : album;
+            const contextLink = contextEl || document.querySelector('a[data-testid="context-item-link"][href^="/album/"]');
+            const contextPath = contextLink ? new URL(contextLink.getAttribute('href'), location.origin).pathname : '';
 
             const lyricsBtn = bar.querySelector('button[data-testid="lyrics-button"]')
                 || document.querySelector('button[data-testid="lyrics-button"]');
@@ -921,7 +930,7 @@ final class SpotifyMediaBridge {
             const tracks = readTrackRows(pagePath);
 
             const payload = {
-                title, artist, album, contextName, artworkURL,
+                title, artist, album, contextName, contextPath, artworkURL,
                 isPlaying, isShuffled, repeatMode, isLiked,
                 hasLyrics, lyricsLines, activeLyricIndex, coverflowItems,
                 positionText, durationText, progress, volume,

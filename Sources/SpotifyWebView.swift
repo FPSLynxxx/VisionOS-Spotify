@@ -86,7 +86,15 @@ final class SpotifyWebViewModel: ObservableObject {
     static let immersiveSpaceID = "spotify-immersive"
 
     /// Set by ImmersiveView on appear/disappear, so it is right however the space was closed.
-    @Published var isImmersiveOpen = false
+    @Published var isImmersiveOpen = false {
+        didSet {
+            guard isImmersiveOpen != oldValue else { return }
+            ringCollectRequested = nil
+            if isImmersiveOpen { updateRingContext(from: playback) }
+        }
+    }
+    /// Context whose tracklist the hidden page was last sent to collect (avoids repeat navigation).
+    private var ringCollectRequested: String?
     @Published var immersiveShowsRing = UserDefaults.standard.object(forKey: DefaultsKey.immersiveRing) as? Bool ?? true {
         didSet { UserDefaults.standard.set(immersiveShowsRing, forKey: DefaultsKey.immersiveRing) }
     }
@@ -355,19 +363,24 @@ final class SpotifyWebViewModel: ObservableObject {
         mediaBridge.playTrack(path: context.path, rowIndex: track.rowIndex)
     }
 
-    /// Keep the tracklist of the playlist/album that holds the playing song. Pages that don't contain
-    /// it (browsing another playlist) leave the ring alone once it has a context.
+    /// The ring shows the playlist/album the current song plays from. Its tracklist is read when the
+    /// hidden page shows that route; while immersive (page hidden) the page is sent there to collect it.
     private func updateRingContext(from state: SpotifyPlaybackState) {
-        guard !state.tracks.isEmpty else { return }
-        let holdsPlayingSong = state.tracks.contains { $0.title == state.title }
-        guard holdsPlayingSong || ringContext == nil || ringContext?.path == state.pagePath else { return }
-        let contextArtwork = cachedCoverflowItems.first { $0.href == state.pagePath }?.artworkURL ?? ""
-        let context = RingContext(
-            path: state.pagePath,
-            tracks: state.tracks,
-            fallbackArtworkURL: contextArtwork.isEmpty ? state.artworkURL : contextArtwork
-        )
-        if context != ringContext { ringContext = context }
+        let path = state.contextPath
+        guard !path.isEmpty else { return }
+        if state.pagePath == path, !state.tracks.isEmpty {
+            let contextArtwork = cachedCoverflowItems.first { $0.href == path }?.artworkURL ?? ""
+            let context = RingContext(
+                path: path,
+                tracks: state.tracks,
+                fallbackArtworkURL: contextArtwork.isEmpty ? state.artworkURL : contextArtwork
+            )
+            if context != ringContext { ringContext = context }
+        } else if isImmersiveOpen, ringContext?.path != path, ringCollectRequested != path {
+            ringCollectRequested = path
+            debugLog("Collecting ring tracks for \(path)")
+            mediaBridge.openAndCollectTracks(path: path)
+        }
     }
 
     func quickShuffle() {
