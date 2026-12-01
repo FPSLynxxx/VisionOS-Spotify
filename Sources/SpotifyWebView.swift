@@ -20,6 +20,7 @@ final class SpotifyWebViewModel: ObservableObject {
     @Published var nowPlaying: String?
 
     weak var webView: WKWebView?
+    let mediaBridge = SpotifyMediaBridge()
 
     func goBack() {
         webView?.goBack()
@@ -69,6 +70,7 @@ final class SpotifyWebViewModel: ObservableObject {
         store.removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
             Task { @MainActor in
                 self?.nowPlaying = nil
+                self?.mediaBridge.clear()
                 self?.goHome()
             }
         }
@@ -158,6 +160,14 @@ struct SpotifyWebView: UIViewRepresentable {
         )
         config.userContentController.addUserScript(userScript)
 
+        let mediaObserverScript = WKUserScript(
+            source: SpotifyMediaBridge.metadataObserverScriptSource,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(mediaObserverScript)
+        config.userContentController.add(context.coordinator, name: SpotifyMediaBridge.messageHandlerName)
+
         let prefs = WKWebpagePreferences()
         prefs.allowsContentJavaScript = true
         prefs.preferredContentMode = .desktop
@@ -174,6 +184,7 @@ struct SpotifyWebView: UIViewRepresentable {
 
         context.coordinator.observeTitle(of: webView)
         model.webView = webView
+        model.mediaBridge.attach(to: webView)
         webView.load(URLRequest(url: SpotifyWebViewModel.homeURL))
         return webView
     }
@@ -182,12 +193,20 @@ struct SpotifyWebView: UIViewRepresentable {
         // Navigation and compact mode are driven via SpotifyWebViewModel actions.
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         private let model: SpotifyWebViewModel
         private var titleObservation: NSKeyValueObservation?
 
         init(model: SpotifyWebViewModel) {
             self.model = model
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == SpotifyMediaBridge.messageHandlerName else { return }
+            let body = message.body
+            Task { @MainActor in
+                model.mediaBridge.handleScriptMessage(body)
+            }
         }
 
         func observeTitle(of webView: WKWebView) {
