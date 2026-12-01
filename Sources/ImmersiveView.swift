@@ -1,3 +1,4 @@
+import ARKit
 import RealityKit
 import SwiftUI
 import UIKit
@@ -18,8 +19,7 @@ struct ImmersiveView: View {
         RealityView { content, attachments in
             content.add(scene.root)
             if let panel = attachments.entity(for: "controls") {
-                panel.position = [0, 1.0, -1.35]
-                scene.root.addChild(panel)
+                scene.attachPanel(panel)
             }
             updateSubscription = content.subscribe(to: SceneEvents.Update.self) { event in
                 MainActor.assumeIsolated {
@@ -52,8 +52,8 @@ struct ImmersiveView: View {
                     guard scene.isRingEntity(value.entity) else { return }
                     let start = ringDragStart ?? scene.ringAngle
                     ringDragStart = start
-                    // ~1 card per 15 cm of hand travel.
-                    scene.ringAngle = start + Float(value.translation3D.x) * 0.0035
+                    // Gentle, and the ring turns opposite to the hand: ~1 card per 50 cm of hand travel.
+                    scene.ringAngle = start - Float(value.translation3D.x) * 0.0009
                 }
                 .onEnded { _ in
                     ringDragStart = nil
@@ -80,6 +80,32 @@ struct ImmersiveView: View {
         .onImmersionChange { _, context in
             // The Digital Crown amount (0…1) fades the artwork environment in linearly.
             scene.setImmersionAmount(context.amount ?? 1)
+        }
+        .task {
+            await placeAtEyeLevel()
+        }
+    }
+
+    /// Read the head height once from world tracking (no permission needed in an immersive space)
+    /// so the ring top and the player sit at eye level whether sitting or standing.
+    private func placeAtEyeLevel() async {
+        let session = ARKitSession()
+        let worldTracking = WorldTrackingProvider()
+        do {
+            try await session.run([worldTracking])
+        } catch {
+            model.debugLog("World tracking unavailable: \(error)")
+            return
+        }
+        defer { session.stop() }
+        for _ in 0..<50 {
+            if let device = worldTracking.queryDeviceAnchor(atTimestamp: CACurrentMediaTime()) {
+                let eyeHeight = device.originFromAnchorTransform.columns.3.y
+                model.debugLog("Eye height: \(String(format: "%.2f", eyeHeight)) m")
+                scene.layout(eyeHeight: eyeHeight)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(100))
         }
     }
 
@@ -194,6 +220,9 @@ final class ImmersiveScene {
     private var cardsByKey: [String: ModelEntity] = [:]
     private var textureCache: [String: TextureResource] = [:]
     private var artworkPlane: ModelEntity
+    private var panel: Entity?
+    /// Head height the layout was built for; replaced by the measured value once world tracking reports it.
+    private var eyeHeight: Float = 1.3
     private var displayedRingAngle: Float = 0
     private var loggedFirstTick = false
     private(set) var visualizerStatus = "visualizer not created"
@@ -203,8 +232,9 @@ final class ImmersiveScene {
     var ringAngle: Float = 0
 
     private static let minRingRadius: Float = 1.9
-    private static let ringHeight: Float = 0.85
     private static let cardSize: Float = 0.42
+    /// Approximate size of the SwiftUI control panel attachment (metres).
+    private static let panelHeight: Float = 0.4
     /// Arc length per card (card plus gap), used to grow the ring for long tracklists.
     private static let cardPitch: Float = 0.52
 
@@ -226,12 +256,11 @@ final class ImmersiveScene {
         )
         root.addChild(sky)
 
-        ringRoot.position = [0, Self.ringHeight, 0]
         root.addChild(ringRoot)
 
-        stage.position = [0, 1.75, -2.8]
         stage.addChild(artworkPlane)
         root.addChild(stage)
+        layout(eyeHeight: eyeHeight)
 
         // Rings are centred on the user at floor level.
         root.addChild(visualizerAnchor)
@@ -243,6 +272,20 @@ final class ImmersiveScene {
         } catch {
             visualizerStatus = "visualizer failed: \(error)"
         }
+    }
+
+    func attachPanel(_ entity: Entity) {
+        panel = entity
+        root.addChild(entity)
+        layout(eyeHeight: eyeHeight)
+    }
+
+    /// Ring card tops and the control panel's top line up with the eyes; the big cover sits just above.
+    func layout(eyeHeight: Float) {
+        self.eyeHeight = eyeHeight
+        ringRoot.position = [0, eyeHeight - Self.cardSize / 2, 0]
+        panel?.position = [0, eyeHeight - Self.panelHeight / 2, -1.35]
+        stage.position = [0, eyeHeight + 0.35, -2.8]
     }
 
     func setImmersionAmount(_ amount: Double) {
@@ -291,8 +334,8 @@ final class ImmersiveScene {
             cardsByKey[entry.key] = card
             let angle = Float(index) / Float(count) * 2 * .pi
             card.position = [sin(angle) * radius, 0, -cos(angle) * radius]
-            // Face the centre, tilted back (top away from the user) since the ring sits below eye level.
-            card.orientation = simd_quatf(angle: -angle, axis: [0, 1, 0]) * simd_quatf(angle: -0.25, axis: [1, 0, 0])
+            // Face the centre, tilted back slightly since the card centres sit just below the eyes.
+            card.orientation = simd_quatf(angle: -angle, axis: [0, 1, 0]) * simd_quatf(angle: -0.08, axis: [1, 0, 0])
             ringRoot.addChild(card)
         }
     }
