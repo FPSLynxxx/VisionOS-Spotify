@@ -75,7 +75,7 @@ final class ParticleVisualizer {
 
     private static let bandCount = 3
     private static let particlesPerBand = 1500
-    private static let particleSize: Float = 0.012
+    private static let particleSize: Float = 0.025
     /// Seconds between synthetic beats (120 BPM) while music plays.
     private static let beatInterval: Float = 0.5
 

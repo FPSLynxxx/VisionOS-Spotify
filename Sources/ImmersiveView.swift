@@ -1,3 +1,4 @@
+import CoreImage
 import RealityKit
 import SwiftUI
 import UIKit
@@ -74,6 +75,10 @@ struct ImmersiveView: View {
         .onChange(of: model.artworkImage) { _, image in
             scene.updateArtwork(image)
         }
+        .onImmersionChange { _, context in
+            // The Digital Crown amount (0…1) fades the artwork environment in linearly.
+            scene.setImmersionAmount(context.amount ?? 1)
+        }
     }
 }
 
@@ -149,6 +154,7 @@ final class ImmersiveScene {
     private var textureCache: [String: TextureResource] = [:]
     private var artworkPlane: ModelEntity
     private var displayedRingAngle: Float = 0
+    private var loggedFirstTick = false
 
     /// Target rotation of the ring (radians); the displayed rotation eases toward it.
     var ringAngle: Float = 0
@@ -158,10 +164,11 @@ final class ImmersiveScene {
     private static let cardSize: Float = 0.42
 
     init() {
-        // Inverted sphere: the dark, artwork-tinted environment the Digital Crown dials in.
-        var skyMaterial = UnlitMaterial(color: UIColor(white: 0.04, alpha: 1))
+        // Inverted sphere: the artwork-coloured environment the Digital Crown fades in.
+        var skyMaterial = UnlitMaterial(color: UIColor(red: 0.10, green: 0.12, blue: 0.22, alpha: 1))
         skyMaterial.faceCulling = .front
         sky = ModelEntity(mesh: .generateSphere(radius: 40), materials: [skyMaterial])
+        sky.components.set(OpacityComponent(opacity: 0))
         artworkPlane = ModelEntity(
             mesh: .generatePlane(width: 1.3, height: 1.3, cornerRadius: 0.06),
             materials: [UnlitMaterial(color: UIColor(white: 0.15, alpha: 1))]
@@ -178,10 +185,18 @@ final class ImmersiveScene {
         visualizerAnchor.position = [0, 1.45, -1.9]
         visualizerAnchor.scale = SIMD3(repeating: 0.42)
         root.addChild(visualizerAnchor)
-        if let viz = try? ParticleVisualizer() {
+        do {
+            let viz = try ParticleVisualizer()
             visualizer = viz
             visualizerAnchor.addChild(viz.root)
+            NSLog("[VisionSpotify] Particle visualizer ready")
+        } catch {
+            NSLog("[VisionSpotify] Particle visualizer failed: \(error)")
         }
+    }
+
+    func setImmersionAmount(_ amount: Double) {
+        sky.components.set(OpacityComponent(opacity: Float(min(max(amount, 0), 1))))
     }
 
     func setVisible(ring: Bool, stage showStage: Bool, visualizer showVisualizer: Bool) {
@@ -191,6 +206,10 @@ final class ImmersiveScene {
     }
 
     func tick(deltaTime: Float, isPlaying: Bool) {
+        if !loggedFirstTick {
+            loggedFirstTick = true
+            NSLog("[VisionSpotify] Immersive frame loop running (visualizer enabled: \(visualizerAnchor.isEnabled))")
+        }
         if visualizerAnchor.isEnabled {
             visualizer?.update(deltaTime: deltaTime, isPlaying: isPlaying)
         }
@@ -261,9 +280,14 @@ final class ImmersiveScene {
         let (average, vivid) = Self.dominantColors(of: cgImage)
         visualizer?.setColors(inner: average, outer: vivid)
 
-        var skyMaterial = UnlitMaterial(color: Self.darkened(average, by: 0.18))
-        skyMaterial.faceCulling = .front
-        sky.model?.materials = [skyMaterial]
+        Task {
+            guard let skyImage = Self.environmentImage(from: cgImage),
+                  let texture = try? await TextureResource(image: skyImage, options: .init(semantic: .color)) else { return }
+            var skyMaterial = UnlitMaterial()
+            skyMaterial.color = .init(tint: .white, texture: .init(texture))
+            skyMaterial.faceCulling = .front
+            sky.model?.materials = [skyMaterial]
+        }
 
         Task {
             guard let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color)) else { return }
@@ -275,6 +299,24 @@ final class ImmersiveScene {
         var material = UnlitMaterial()
         material.color = .init(tint: .white, texture: .init(texture))
         return material
+    }
+
+    private static let ciContext = CIContext()
+
+    /// Heavily blurred, slightly darkened and saturated artwork, wrapped around the sky sphere.
+    private static func environmentImage(from cgImage: CGImage) -> CGImage? {
+        let input = CIImage(cgImage: cgImage)
+        let scale = 128 / max(input.extent.width, 1)
+        let small = input.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let extent = small.extent
+        let blurred = small.clampedToExtent()
+            .applyingGaussianBlur(sigma: 14)
+            .applyingFilter("CIColorControls", parameters: [
+                kCIInputSaturationKey: 1.35,
+                kCIInputBrightnessKey: -0.12
+            ])
+            .cropped(to: extent)
+        return ciContext.createCGImage(blurred, from: extent)
     }
 
     /// Average colour and the most saturated colour of a 6×6 downsample of the artwork.
@@ -312,11 +354,5 @@ final class ImmersiveScene {
             UIColor(red: average.x, green: average.y, blue: average.z, alpha: 1),
             UIColor(red: best.x, green: best.y, blue: best.z, alpha: 1)
         )
-    }
-
-    private static func darkened(_ color: UIColor, by factor: CGFloat) -> UIColor {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        color.getRed(&r, green: &g, blue: &b, alpha: &a)
-        return UIColor(red: r * factor, green: g * factor, blue: b * factor, alpha: 1)
     }
 }
