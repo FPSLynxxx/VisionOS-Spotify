@@ -26,6 +26,9 @@ struct ImmersiveView: View {
             if let panel = attachments.entity(for: "controls") {
                 scene.attachPanel(panel)
             }
+            if let profiler = attachments.entity(for: "profiler") {
+                scene.attachBesidePanel(profiler)
+            }
             updateSubscription = content.subscribe(to: SceneEvents.Update.self) { event in
                 MainActor.assumeIsolated {
                     scene.tick(deltaTime: Float(event.deltaTime), isPlaying: model.isPlaying)
@@ -37,6 +40,11 @@ struct ImmersiveView: View {
             Attachment(id: "controls") {
                 ImmersiveControls(model: model) {
                     Task { await dismissImmersiveSpace() }
+                }
+            }
+            Attachment(id: "profiler") {
+                if model.immersiveShowsProfiler {
+                    PerfOverlay()
                 }
             }
         }
@@ -173,7 +181,9 @@ struct ImmersiveView: View {
             ImmersiveScene.RingEntry(
                 key: ringKey(context, track),
                 title: track.title,
-                artworkURL: track.artworkURL.isEmpty ? context.fallbackArtworkURL : track.artworkURL
+                artworkURL: track.artworkURL.isEmpty ? context.fallbackArtworkURL : track.artworkURL,
+                // Album rows share the album cover, so number them (aria-rowindex 1 is the header row).
+                badge: track.artworkURL.isEmpty ? String(max(track.rowIndex - 1, 1)) : nil
             )
         }
     }
@@ -233,6 +243,7 @@ private struct ImmersiveControls: View {
                 Toggle(isOn: $model.immersiveShowsRing) { Label("Ring", systemImage: "circle.dashed") }
                 Toggle(isOn: $model.immersiveShowsStage) { Label("Stage", systemImage: "photo") }
                 Toggle(isOn: $model.immersiveShowsVisualizer) { Label("Particles", systemImage: "sparkles") }
+                Toggle(isOn: $model.immersiveShowsProfiler) { Label("Profiler", systemImage: "gauge.with.dots.needle.33percent") }
             }
             .toggleStyle(.button)
             .tint(spotifyGreen)
@@ -242,7 +253,7 @@ private struct ImmersiveControls: View {
             }
         }
         .padding(28)
-        .frame(width: 520)
+        .frame(width: 560)
         .glassBackgroundEffect()
     }
 
@@ -257,6 +268,43 @@ private struct ImmersiveControls: View {
         }
         .buttonStyle(.plain)
         .hoverEffect(.lift)
+    }
+}
+
+/// Live profiler readout shown beside the player panel.
+private struct PerfOverlay: View {
+    @ObservedObject private var perf = PerfMonitor.shared
+
+    var body: some View {
+        let snapshot = perf.snapshot
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Profiler").font(.headline)
+            Text(String(format: "%.0f fps · avg %.1f ms · p95 %.1f ms · worst %.0f ms",
+                        snapshot.fps, snapshot.averageFrameMs, snapshot.p95FrameMs, snapshot.worstFrameMs))
+            Text("\(snapshot.hitchesLastMinute) hitches (>25 ms) in the last minute")
+                .foregroundStyle(snapshot.hitchesLastMinute > 0 ? .orange : .secondary)
+
+            if !snapshot.sections.isEmpty {
+                Text("Main thread, last second").font(.subheadline.weight(.semibold)).padding(.top, 4)
+                ForEach(snapshot.sections) { section in
+                    Text(String(format: "%@  ×%d  avg %.2f ms  max %.2f ms", section.name, section.calls, section.averageMs, section.maxMs))
+                }
+            }
+            if !snapshot.asyncWork.isEmpty {
+                Text("Async loads, last second").font(.subheadline.weight(.semibold)).padding(.top, 4)
+                ForEach(snapshot.asyncWork) { work in
+                    Text(String(format: "%@  ×%d  avg %.0f ms  max %.0f ms", work.name, work.calls, work.averageMs, work.maxMs))
+                }
+            }
+            Text("Events").font(.subheadline.weight(.semibold)).padding(.top, 4)
+            ForEach(Array(snapshot.events.prefix(10).enumerated()), id: \.offset) { _, event in
+                Text(event).lineLimit(1)
+            }
+        }
+        .font(.system(size: 13, design: .monospaced))
+        .padding(20)
+        .frame(width: 520, alignment: .leading)
+        .glassBackgroundEffect()
     }
 }
 
@@ -288,7 +336,10 @@ final class ImmersiveScene {
     private var time: Float = 0
     /// Card keys in their current ring order (tossing a song reorders it); built cards match these.
     private var builtKeys: [String] = []
-    private var ringRadius: Float = 1.9
+    private var ringRadius: Float = 2.6
+    /// Angle between neighbouring cards. Short lists form an arc of touching cards; long lists a full circle.
+    private var ringStep: Float = 0.2
+    private var ringIsFullCircle = false
 
     // Grab and toss
     private var grabbedKey: String?
@@ -322,17 +373,19 @@ final class ImmersiveScene {
     /// Target rotation of the ring (radians); the displayed rotation eases toward it.
     var ringAngle: Float = 0
 
-    private static let minRingRadius: Float = 1.9
-    private static let cardSize: Float = 0.42
+    private static let minRingRadius: Float = 2.6
+    private static let cardSize: Float = 0.5
     /// Approximate size of the SwiftUI control panel attachment (metres).
     private static let panelHeight: Float = 0.4
-    /// Arc length per card (card plus gap), used to grow the ring for long tracklists.
-    private static let cardPitch: Float = 0.52
+    /// Arc length per card (card plus gap).
+    private static let cardPitch: Float = 0.6
 
     struct RingEntry: Equatable {
         let key: String
         let title: String
         let artworkURL: String
+        /// Track number shown on the card when it has no art of its own (album tracklists share one cover).
+        let badge: String?
     }
 
     init() {
@@ -461,12 +514,14 @@ final class ImmersiveScene {
     }
 
     func tick(deltaTime: Float, isPlaying: Bool) {
+        let perf = PerfMonitor.shared
+        perf.recordFrame(deltaTime: Double(deltaTime))
         if !loggedFirstTick {
             loggedFirstTick = true
             log("Immersive frame loop running (visualizer enabled: \(visualizerAnchor.isEnabled))")
         }
-        if visualizerAnchor.isEnabled {
-            visualizer?.update(deltaTime: deltaTime, isPlaying: isPlaying)
+        if visualizerAnchor.isEnabled, let visualizer {
+            perf.measure("particles") { visualizer.update(deltaTime: deltaTime, isPlaying: isPlaying) }
         }
         time += deltaTime
         // Ease the ring toward its target angle so it glides instead of snapping.
@@ -482,7 +537,7 @@ final class ImmersiveScene {
                 fade.sinceRedraw = 0
                 let t = fade.progress * fade.progress * (3 - 2 * fade.progress)
                 skyPalette = zip(fade.from, fade.to).map { $0 * (1 - t) + $1 * t }
-                drawSky(skyPalette)
+                perf.measure("sky redraw") { drawSky(skyPalette) }
             }
             skyFade = fade.progress >= 1 ? nil : fade
         }
@@ -501,6 +556,7 @@ final class ImmersiveScene {
     func updateRing(entries: [RingEntry]) {
         let keys = entries.map(\.key)
         guard keys != builtKeys, Set(keys) != Set(builtKeys) else { return }
+        PerfMonitor.shared.mark("ring rebuilt (\(entries.count) songs)")
 
         for child in Array(ringRoot.children) { child.removeFromParent() }
         if let key = grabbedKey { cardsByKey[key]?.removeFromParent() }
@@ -510,7 +566,10 @@ final class ImmersiveScene {
         ringEntries = entries
         builtKeys = keys
         focusedKey = nil
-        ringRadius = max(Self.minRingRadius, Float(max(entries.count, 1)) * Self.cardPitch / (2 * .pi))
+        let count = Float(max(entries.count, 1))
+        ringRadius = max(Self.minRingRadius, count * Self.cardPitch / (2 * .pi))
+        ringIsFullCircle = count * Self.cardPitch >= 2 * .pi * ringRadius - 0.001
+        ringStep = ringIsFullCircle ? 2 * .pi / count : Self.cardPitch / ringRadius
         for entry in entries {
             let card = cardsByKey[entry.key] ?? makeCard(for: entry)
             cardsByKey[entry.key] = card
@@ -521,13 +580,13 @@ final class ImmersiveScene {
         focusSong(title: focusedTitle)
     }
 
-    private static func cardAngle(index: Int, count: Int) -> Float {
-        Float(index) / Float(max(count, 1)) * 2 * .pi
+    private func cardAngle(index: Int) -> Float {
+        Float(index) * ringStep
     }
 
     /// Slot of card `index`, in ring coordinates: facing the centre, tilted back slightly.
     private func slotTransform(index: Int, scale: Float) -> Transform {
-        let angle = Self.cardAngle(index: index, count: ringEntries.count)
+        let angle = cardAngle(index: index)
         return Transform(
             scale: SIMD3(repeating: scale),
             rotation: simd_quatf(angle: -angle, axis: [0, 1, 0]) * simd_quatf(angle: -0.08, axis: [1, 0, 0]),
@@ -550,9 +609,12 @@ final class ImmersiveScene {
     /// Ring slot currently straight ahead (where the playing-song marker sits).
     private var frontIndex: Int {
         let count = max(ringEntries.count, 1)
-        let step = 2 * Float.pi / Float(count)
-        let index = Int((ringAngle / step).rounded()) % count
-        return index < 0 ? index + count : index
+        // Ring angle folded into (−π, π] so an arc's cards left of the front count as negative.
+        var angle = ringAngle.truncatingRemainder(dividingBy: 2 * .pi)
+        if angle > .pi { angle -= 2 * .pi } else if angle <= -.pi { angle += 2 * .pi }
+        let index = Int((angle / ringStep).rounded())
+        if ringIsFullCircle { return ((index % count) + count) % count }
+        return min(max(index, 0), count - 1)
     }
 
     /// Turn the ring so the playing song's card is straight ahead, enlarge it and frame it.
@@ -566,11 +628,12 @@ final class ImmersiveScene {
         guard entry.key != focusedKey, let card = cardsByKey[entry.key] else { return }
         if let previous = focusedKey.flatMap({ cardsByKey[$0] }), previous.parent === ringRoot { previous.scale = .one }
         focusedKey = entry.key
+        PerfMonitor.shared.mark("song → \(title)")
         if card.parent === ringRoot { card.scale = SIMD3(repeating: 1.1) }
         card.addChild(ringIndicator)
 
         // Rotating the ring by θ brings the card at angle a to a − θ, so θ = a (nearest turn).
-        let target = Self.cardAngle(index: index, count: ringEntries.count)
+        let target = cardAngle(index: index)
         let turns = ((ringAngle - target) / (2 * .pi)).rounded()
         ringAngle = target + turns * 2 * .pi
     }
@@ -634,9 +697,9 @@ final class ImmersiveScene {
             let front = frontIndex
             let entry = ringEntries.remove(at: from)
             ringEntries.insert(entry, at: min(front, ringEntries.count))
-            let step = 2 * Float.pi / Float(max(ringEntries.count, 1))
-            let turns = ((ringAngle - Float(front) * step) / (2 * .pi)).rounded()
-            ringAngle = Float(front) * step + turns * 2 * .pi
+            let target = cardAngle(index: front)
+            let turns = ((ringAngle - target) / (2 * .pi)).rounded()
+            ringAngle = target + turns * 2 * .pi
         }
         layoutCards(animated: true)
         return tossed ? key : nil
@@ -667,6 +730,29 @@ final class ImmersiveScene {
         label.position = [0, -Self.cardSize / 2 - labelHeight - 0.01, 0.002]
         card.addChild(label)
 
+        if let badge = entry.badge {
+            let badgeSize: Float = 0.1
+            let plate = ModelEntity(
+                mesh: .generatePlane(width: badgeSize, height: badgeSize, cornerRadius: badgeSize / 2),
+                materials: [UnlitMaterial(color: UIColor(white: 0.05, alpha: 1))]
+            )
+            plate.position = [-Self.cardSize / 2 + badgeSize * 0.75, -Self.cardSize / 2 + badgeSize * 0.75, 0.003]
+            let number = ModelEntity(
+                mesh: .generateText(
+                    badge,
+                    extrusionDepth: 0.0005,
+                    font: .systemFont(ofSize: 0.05, weight: .bold),
+                    containerFrame: CGRect(x: -Double(badgeSize) / 2, y: -0.032, width: Double(badgeSize), height: 0.065),
+                    alignment: .center,
+                    lineBreakMode: .byClipping
+                ),
+                materials: [UnlitMaterial(color: .white)]
+            )
+            number.position = [0, 0, 0.001]
+            plate.addChild(number)
+            card.addChild(plate)
+        }
+
         Task { await applyTexture(urlString: entry.artworkURL, to: card) }
         return card
     }
@@ -676,10 +762,16 @@ final class ImmersiveScene {
             entity.model?.materials = [Self.texturedMaterial(cached)]
             return
         }
-        guard let url = URL(string: urlString),
-              let data = try? await URLSession.shared.data(from: url).0,
-              let cgImage = UIImage(data: data)?.cgImage,
+        let started = CACurrentMediaTime()
+        // Download and decode off the main thread; only the texture upload happens here.
+        let decoded: CGImage? = await Task.detached(priority: .utility) {
+            guard let url = URL(string: urlString),
+                  let data = try? await URLSession.shared.data(from: url).0 else { return nil }
+            return UIImage(data: data)?.preparingForDisplay()?.cgImage
+        }.value
+        guard let cgImage = decoded,
               let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color)) else { return }
+        PerfMonitor.shared.recordAsync("card art load", seconds: CACurrentMediaTime() - started)
         textureCache[urlString] = texture
         entity.model?.materials = [Self.texturedMaterial(texture)]
     }
@@ -690,10 +782,13 @@ final class ImmersiveScene {
         guard let image, let cgImage = image.cgImage else { return }
 
         // Blend the environment from the current palette to this song's.
-        skyFade = (from: skyPalette, to: Self.vividPalette(of: cgImage, count: 3), progress: 0, sinceRedraw: Self.skyRedrawInterval)
+        let target = PerfMonitor.shared.measure("artwork palette") { Self.vividPalette(of: cgImage, count: 3) }
+        skyFade = (from: skyPalette, to: target, progress: 0, sinceRedraw: Self.skyRedrawInterval)
 
+        let started = CACurrentMediaTime()
         Task {
             guard let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color)) else { return }
+            PerfMonitor.shared.recordAsync("cover texture", seconds: CACurrentMediaTime() - started)
             artworkPlane.model?.materials = [Self.texturedMaterial(texture)]
         }
     }
@@ -709,9 +804,11 @@ final class ImmersiveScene {
         skyRedrawGeneration += 1
         let generation = skyRedrawGeneration
         guard let image = Self.environmentImage(palette: palette) else { return }
+        let started = CACurrentMediaTime()
         Task {
             guard let texture = try? await TextureResource(image: image, options: .init(semantic: .color)),
                   generation == skyRedrawGeneration else { return }
+            PerfMonitor.shared.recordAsync("sky texture", seconds: CACurrentMediaTime() - started)
             var material = UnlitMaterial()
             material.color = .init(tint: .white, texture: .init(texture))
             material.faceCulling = .front

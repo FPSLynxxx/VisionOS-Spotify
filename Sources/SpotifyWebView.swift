@@ -80,6 +80,9 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     @Published private(set) var ringContext: RingContext?
+    /// Spotify Connect playback has been pulled to this browser once this launch.
+    private var didClaimPlayback = false
+    @Published var immersiveShowsProfiler = false
 
     // MARK: Immersive space
 
@@ -171,17 +174,29 @@ final class SpotifyWebViewModel: ObservableObject {
 
         mediaBridge.onStateUpdate = { [weak self] state, image in
             guard let self else { return }
-            self.playback = state
-            self.ingestCoverflow(state.coverflowItems)
-            self.updateRingContext(from: state)
-            if let image {
-                self.artworkImage = image
-            } else if state.artworkURL.isEmpty {
-                self.artworkImage = nil
+            PerfMonitor.shared.measure("page state update") {
+                self.playback = state
+                self.ingestCoverflow(state.coverflowItems)
+                self.updateRingContext(from: state)
+                if let image {
+                    self.artworkImage = image
+                } else if state.artworkURL.isEmpty {
+                    self.artworkImage = nil
+                }
+                if let label = state.formattedLabel {
+                    self.nowPlaying = label
+                }
             }
-            if let label = state.formattedLabel {
-                self.nowPlaying = label
+            // Once per launch, as soon as the signed-in page is up: play here, not on another device.
+            if !self.didClaimPlayback, state.isLoggedIn, !state.pagePath.isEmpty {
+                self.didClaimPlayback = true
+                self.mediaBridge.claimPlayback()
             }
+        }
+
+        // Profiler snapshots (published while the immersive space runs) readable as window.__visionPerf.
+        PerfMonitor.shared.exportJSON = { [weak self] json in
+            self?.webView?.evaluateJavaScript("window.__visionPerf = \(json);", completionHandler: nil)
         }
     }
 

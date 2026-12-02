@@ -202,6 +202,11 @@ final class SpotifyMediaBridge {
         callPageHelper("__visionPlayRow", arguments: [path, rowIndex])
     }
 
+    /// Make this web player Spotify's active Connect device (transfers playback from phone/desktop).
+    func claimPlayback() {
+        callPageHelper("__visionClaimPlayback", arguments: [])
+    }
+
     private func callPageHelper(_ name: String, arguments: [Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: arguments),
               let args = String(data: data, encoding: .utf8) else { return }
@@ -674,6 +679,40 @@ final class SpotifyMediaBridge {
             el.dispatchEvent(new MouseEvent('mouseup', opts));
             el.click();
         }
+
+        // Spotify Connect: open the device picker (verified: "Connect to a device" button toggles a side
+        // panel of [data-testid="device-picker-row-sidepanel"] rows; the first row is the current device,
+        // titled by #listrow-title-device-picker-header). If another device is current, click the
+        // "This web browser" row to transfer playback here, then toggle the panel closed again.
+        window.__visionClaimPlayback = async function() {
+            const log = (message) => (window.__visionLog = window.__visionLog || []).push('claim playback: ' + message);
+            const connect = await waitFor(() => document.querySelector('button[aria-label="Connect to a device"]'), 15000);
+            if (!connect) return log('no Connect button');
+            pageClick(connect);
+            const rows = await waitFor(() => {
+                const found = document.querySelectorAll('[data-testid="device-picker-row-sidepanel"]');
+                return found.length ? found : null;
+            }, 5000);
+            let result = 'device picker did not open';
+            if (rows) {
+                const current = document.getElementById('listrow-title-device-picker-header');
+                if (current && /^this web browser$/i.test(current.textContent.trim())) {
+                    result = 'already playing here';
+                } else {
+                    const mine = Array.from(rows).find(row => !row.querySelector('#listrow-title-device-picker-header')
+                        && /this web browser/i.test(row.innerText));
+                    if (mine) {
+                        pageClick(mine.querySelector('[data-encore-id="listRowTitle"]') || mine);
+                        await new Promise(r => setTimeout(r, 1200));
+                        result = 'switched from ' + (current ? current.textContent.trim() : 'another device');
+                    } else {
+                        result = 'this browser not listed';
+                    }
+                }
+            }
+            if (document.querySelector('[data-testid="device-picker-row-sidepanel"]')) pageClick(connect);
+            log(result);
+        };
 
         // Scroll the (virtualized) tracklist top to bottom so every row is rendered once and cached.
         let collectToken = 0;
