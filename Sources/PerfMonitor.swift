@@ -147,7 +147,7 @@ final class PerfMonitor: ObservableObject {
             let sorted = frameTimes.sorted()
             let total = frameTimes.reduce(0, +)
             next.averageFrameMs = total / Double(frameTimes.count) * 1000
-            next.fps = Double(frameTimes.count) / total
+            next.fps = total > 0 ? Double(frameTimes.count) / total : 0
             next.p95FrameMs = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))] * 1000
             next.worstFrameMs = (sorted.last ?? 0) * 1000
         }

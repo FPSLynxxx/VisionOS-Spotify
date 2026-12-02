@@ -30,6 +30,8 @@ final class SpotifyWebViewModel: ObservableObject {
         static let immersiveRing = "VisionSpotify.immersive.ring"
         static let immersiveStage = "VisionSpotify.immersive.stage"
         static let immersiveVisualizer = "VisionSpotify.immersive.visualizer"
+        static let immersiveLyrics = "VisionSpotify.immersive.lyrics"
+        static let immersiveVizMode = "VisionSpotify.immersive.vizMode"
     }
 
     // Desktop macOS Safari User-Agent so Spotify serves the full web player instead of mobile prompts.
@@ -57,13 +59,16 @@ final class SpotifyWebViewModel: ObservableObject {
     /// Playlist / album / Liked Songs open in the native detail view; nil shows the grid.
     @Published var libraryDetail: CoverflowItem?
     @Published var librarySearch = ""
-    /// Show Spotify's own web page instead of the native library (Search, sign-in, anything else).
+    /// Native SwiftUI Search view state.
+    @Published var isSearchMode = false
+    @Published var searchQuery = ""
+    /// Show Spotify's own web page instead of native SwiftUI (OAuth sign-in or explicit globe toggle).
     @Published var showSpotifyWeb = false
     @Published private(set) var isOnSpotifyApp = true
     @Published private(set) var coverflowLibrary = CoverflowLibrary()
 
     var showsWebSurface: Bool {
-        showSpotifyWeb || isLyricsMode || !isOnSpotifyApp
+        showSpotifyWeb || !isOnSpotifyApp || !playback.isLoggedIn
     }
 
     var detailTracks: [SpotifyTrack] {
@@ -107,6 +112,20 @@ final class SpotifyWebViewModel: ObservableObject {
     }
     @Published var immersiveShowsVisualizer = UserDefaults.standard.object(forKey: DefaultsKey.immersiveVisualizer) as? Bool ?? true {
         didSet { UserDefaults.standard.set(immersiveShowsVisualizer, forKey: DefaultsKey.immersiveVisualizer) }
+    }
+    @Published var immersiveShowsLyrics = UserDefaults.standard.object(forKey: DefaultsKey.immersiveLyrics) as? Bool ?? false {
+        didSet {
+            UserDefaults.standard.set(immersiveShowsLyrics, forKey: DefaultsKey.immersiveLyrics)
+            if immersiveShowsLyrics && isImmersiveOpen && playback.hasLyrics && webView?.url?.path != "/lyrics" {
+                mediaBridge.clickLyricsButton()
+            }
+        }
+    }
+    @Published var immersiveVisualizerMode: SpectrumRingsVisualizer.Mode = {
+        let raw = UserDefaults.standard.string(forKey: DefaultsKey.immersiveVizMode) ?? ""
+        return SpectrumRingsVisualizer.Mode(rawValue: raw) ?? .spectrum
+    }() {
+        didSet { UserDefaults.standard.set(immersiveVisualizerMode.rawValue, forKey: DefaultsKey.immersiveVizMode) }
     }
 
     func toggleImmersive(open: OpenImmersiveSpaceAction, dismiss: DismissImmersiveSpaceAction) {
@@ -176,15 +195,19 @@ final class SpotifyWebViewModel: ObservableObject {
         mediaBridge.onStateUpdate = { [weak self] state, image in
             guard let self else { return }
             PerfMonitor.shared.measure("page state update") {
-                self.playback = state
+                if self.playback != state {
+                    self.playback = state
+                }
                 self.ingestCoverflow(state.coverflowItems)
                 self.updateRingContext(from: state)
                 if let image {
-                    self.artworkImage = image
-                } else if state.artworkURL.isEmpty {
+                    if self.artworkImage !== image {
+                        self.artworkImage = image
+                    }
+                } else if state.artworkURL.isEmpty, self.artworkImage != nil {
                     self.artworkImage = nil
                 }
-                if let label = state.formattedLabel {
+                if let label = state.formattedLabel, self.nowPlaying != label {
                     self.nowPlaying = label
                 }
             }
@@ -220,7 +243,7 @@ final class SpotifyWebViewModel: ObservableObject {
         guard isOnSpotifyApp else { return }
         let path = url.path
         if path == "/lyrics" {
-            if !isLyricsMode {
+            if !isMiniPlayer && !isImmersiveOpen && !isLyricsMode {
                 isLyricsMode = true
                 applyVisualModes()
             }
@@ -292,6 +315,7 @@ final class SpotifyWebViewModel: ObservableObject {
             isLyricsMode = false
             applyVisualModes()
         }
+        isSearchMode = false
         withAnimation(.easeOut(duration: 0.2)) {
             isCoverflowMode.toggle()
         }
@@ -325,14 +349,44 @@ final class SpotifyWebViewModel: ObservableObject {
     func goHome() {
         withAnimation(.easeOut(duration: 0.16)) {
             showSpotifyWeb = false
+            isSearchMode = false
             libraryDetail = nil
         }
         navigate(to: Self.homeURL, tab: .home)
     }
 
     func openSearch() {
-        showSpotifyWeb = true
-        navigate(to: Self.searchURL, tab: .search)
+        if isMiniPlayer {
+            isMiniPlayer = false
+            isKaraokeMode = false
+            applyWindowGeometry(miniPlayer: false, karaoke: false)
+        }
+        if isLyricsMode {
+            isLyricsMode = false
+            applyVisualModes()
+        }
+        withAnimation(.easeOut(duration: 0.16)) {
+            showSpotifyWeb = false
+            isCoverflowMode = false
+            isSearchMode = true
+        }
+        activeTab = .search
+        if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            mediaBridge.searchSpotify(query: searchQuery)
+        }
+    }
+
+    func submitSearch() {
+        mediaBridge.searchSpotify(query: searchQuery)
+    }
+
+    func clearSearch() {
+        searchQuery = ""
+        mediaBridge.searchSpotify(query: "")
+    }
+
+    func playSearchTrack(_ track: SpotifyTrack) {
+        mediaBridge.playSearchTrack(rowIndex: track.rowIndex)
     }
 
     func openLikedSongs() {
@@ -342,6 +396,11 @@ final class SpotifyWebViewModel: ObservableObject {
     func toggleSpotifyWeb() {
         withAnimation(.easeOut(duration: 0.16)) {
             showSpotifyWeb.toggle()
+            if showSpotifyWeb {
+                isSearchMode = false
+                isLyricsMode = false
+                isCoverflowMode = false
+            }
         }
     }
 
@@ -354,6 +413,7 @@ final class SpotifyWebViewModel: ObservableObject {
         }
         withAnimation(.easeOut(duration: 0.16)) {
             showSpotifyWeb = false
+            isSearchMode = false
             libraryDetail = item
         }
         librarySearch = ""
@@ -486,6 +546,7 @@ final class SpotifyWebViewModel: ObservableObject {
         if nextMini {
             isLyricsMode = false
             isCoverflowMode = false
+            isSearchMode = false
         }
         if !nextMini {
             isKaraokeMode = false
@@ -529,12 +590,32 @@ final class SpotifyWebViewModel: ObservableObject {
         mediaBridge.seekToLyric(index: index)
     }
 
+    func openKaraokeFromLyrics() {
+        guard playback.hasLyrics else { return }
+        isLyricsMode = false
+        isSearchMode = false
+        isCoverflowMode = false
+        applyWindowGeometry(miniPlayer: true, karaoke: true)
+        withAnimation(.easeOut(duration: 0.18)) {
+            isMiniPlayer = true
+            isKaraokeMode = true
+        }
+        applyVisualModes()
+        if webView?.url?.path != "/lyrics" {
+            mediaBridge.clickLyricsButton()
+        }
+    }
+
     func toggleLyricsMode() {
         guard playback.hasLyrics || isLyricsMode else { return }
         if !isLyricsMode && isMiniPlayer {
             isMiniPlayer = false
             isKaraokeMode = false
             applyWindowGeometry(miniPlayer: false, karaoke: false)
+        }
+        if !isLyricsMode {
+            isCoverflowMode = false
+            isSearchMode = false
         }
         isLyricsMode.toggle()
         applyVisualModes()
@@ -587,21 +668,32 @@ final class SpotifyWebViewModel: ObservableObject {
     // MARK: - Session & Metadata
 
     func clearSession() {
+        UserDefaults.standard.removeObject(forKey: DefaultsKey.coverflowLibrary)
         let store = WKWebsiteDataStore.default()
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         store.removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
             Task { @MainActor in
-                self?.nowPlaying = nil
-                self?.artworkImage = nil
-                self?.playback = SpotifyPlaybackState()
-                self?.isLyricsMode = false
-                self?.isKaraokeMode = false
-                if self?.isMiniPlayer == true {
-                    self?.isMiniPlayer = false
-                    self?.applyWindowGeometry(miniPlayer: false)
+                guard let self else { return }
+                self.nowPlaying = nil
+                self.artworkImage = nil
+                self.playback = SpotifyPlaybackState()
+                self.coverflowLibrary = CoverflowLibrary()
+                self.cachedCoverflowItems = []
+                self.libraryDetail = nil
+                self.ringContext = nil
+                self.ringCollectRequested = nil
+                self.didClaimPlayback = false
+                self.isLyricsMode = false
+                self.isKaraokeMode = false
+                self.isSearchMode = false
+                self.searchQuery = ""
+                self.showSpotifyWeb = true
+                if self.isMiniPlayer {
+                    self.isMiniPlayer = false
+                    self.applyWindowGeometry(miniPlayer: false)
                 }
-                self?.mediaBridge.clear()
-                self?.goHome()
+                self.mediaBridge.clear()
+                self.navigate(to: Self.homeURL, tab: .home)
             }
         }
     }
@@ -611,9 +703,9 @@ final class SpotifyWebViewModel: ObservableObject {
             return
         }
         if raw.contains("•") || raw.contains("·") {
-            nowPlaying = raw
+            if nowPlaying != raw { nowPlaying = raw }
         } else if raw.lowercased().hasPrefix("spotify") {
-            if !isPlaying {
+            if !isPlaying, nowPlaying != nil {
                 nowPlaying = nil
             }
         }

@@ -50,6 +50,11 @@ private struct PerlinNoise {
 
 @MainActor
 final class SpectrumRingsVisualizer {
+    enum Mode: String, CaseIterable {
+        case spectrum
+        case drift
+    }
+
     private struct Vertex {
         var position: SIMD3<Float>
         var normal: SIMD3<Float>
@@ -93,6 +98,7 @@ final class SpectrumRingsVisualizer {
         var meshes: [LowLevelMesh] = []
         var entities: [ModelEntity] = []
         var hues: [Float]
+        var appliedHues: [Float]
         var targetHues: [Float]
         var hueTimers: [Float]
 
@@ -108,18 +114,44 @@ final class SpectrumRingsVisualizer {
             particleSize = 0.022 * spec.radius / 2.2
             let groups = SpectrumRingsVisualizer.colorGroups
             hues = (0..<groups).map { _ in Float.random(in: 0..<1) }
+            appliedHues = hues
             targetHues = (0..<groups).map { _ in Float.random(in: 0..<1) }
             hueTimers = (0..<groups).map { _ in Float.random(in: 1...3) }
         }
     }
 
     let root = Entity()
+    var mode: Mode = .spectrum
 
     private let noise = PerlinNoise()
     private var rings: [Ring] = []
     private var time: Float = 0
     private var beatClock: Float = 0
     private var beatEnvelope: Float = 0
+    /// Hue anchors extracted from the current album cover; when non-empty, colour groups orbit these hues.
+    private var paletteHues: [Float] = []
+
+    /// Sync particle ring colours to the current album's vivid RGB palette.
+    func setPalette(_ palette: [SIMD3<Float>]) {
+        guard !palette.isEmpty else { return }
+        let extracted: [Float] = palette.map { rgb in
+            var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
+                .getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+            return Float(h)
+        }
+        paletteHues = extracted
+        for (ringIndex, ring) in rings.enumerated() {
+            for group in 0..<Self.colorGroups {
+                let base = extracted[(group + ringIndex) % extracted.count]
+                let jitter = Float.random(in: -0.04...0.04)
+                var target = base + jitter
+                target -= target.rounded(.down)
+                ring.targetHues[group] = target
+                ring.hueTimers[group] = Float.random(in: 2.0...4.5)
+            }
+        }
+    }
 
     init() throws {
         for spec in Self.ringSpecs {
@@ -182,17 +214,33 @@ final class SpectrumRingsVisualizer {
             ring.emitTimers[column] = 0.1 / (0.25 + amount) * Float.random(in: 0.8...1.2)
 
             let height = amount * ring.spec.maxHeight * Float.random(in: 0.85...1.05)
-            let launch = sqrt(2 * Self.gravity * height)
             let radius = ring.spec.radius + Float.random(in: -0.05...0.05)
             let slot = ring.nextSlot
             ring.nextSlot = (slot + 1) % ring.positions.count
             ring.positions[slot] = SIMD3(sin(angle) * radius, 0, -cos(angle) * radius)
-            ring.velocities[slot] = SIMD3(Float.random(in: -0.04...0.04), launch, Float.random(in: -0.04...0.04))
+            if mode == .drift {
+                // Slow weightless embers drifting gently upward around the room.
+                let rise = (0.35 + amount * 0.65) * Float.random(in: 0.75...1.25)
+                ring.velocities[slot] = SIMD3(Float.random(in: -0.08...0.08), rise, Float.random(in: -0.08...0.08))
+            } else {
+                let launch = sqrt(2 * Self.gravity * height)
+                ring.velocities[slot] = SIMD3(Float.random(in: -0.04...0.04), launch, Float.random(in: -0.04...0.04))
+            }
             ring.alive[slot] = true
         }
     }
 
     private func integrate(ring: Ring, dt: Float) {
+        if mode == .drift {
+            let ceiling = ring.spec.maxHeight * 1.25
+            for i in 0..<ring.positions.count where ring.alive[i] {
+                ring.positions[i] += ring.velocities[i] * dt
+                if ring.positions[i].y > ceiling {
+                    ring.alive[i] = false
+                }
+            }
+            return
+        }
         for i in 0..<ring.positions.count where ring.alive[i] {
             ring.velocities[i].y -= Self.gravity * dt
             ring.positions[i] += ring.velocities[i] * dt
@@ -202,13 +250,20 @@ final class SpectrumRingsVisualizer {
         }
     }
 
-    /// Each colour group eases toward a random hue and picks a new one every few seconds.
+    /// Each colour group eases toward the current album's vivid hues (or random hues before artwork loads).
     private func cycleColors(ring: Ring, dt: Float) {
         for group in 0..<Self.colorGroups {
             ring.hueTimers[group] -= dt
             if ring.hueTimers[group] <= 0 {
-                ring.hueTimers[group] = Float.random(in: 1.5...4)
-                ring.targetHues[group] = Float.random(in: 0..<1)
+                ring.hueTimers[group] = Float.random(in: 2.0...4.5)
+                if !paletteHues.isEmpty {
+                    let base = paletteHues[Int.random(in: 0..<paletteHues.count)]
+                    var next = base + Float.random(in: -0.05...0.05)
+                    next -= next.rounded(.down)
+                    ring.targetHues[group] = next
+                } else {
+                    ring.targetHues[group] = Float.random(in: 0..<1)
+                }
             }
             // Shortest way around the hue circle.
             var delta = ring.targetHues[group] - ring.hues[group]
@@ -217,7 +272,13 @@ final class SpectrumRingsVisualizer {
             var hue = ring.hues[group] + delta * min(1, dt * 1.5)
             hue -= hue.rounded(.down)
             ring.hues[group] = hue
-            ring.entities[group].model?.materials = [Self.material(hue: hue)]
+            // Only replace the RealityKit material once the hue has shifted perceptibly (~15 Hz instead of 90 Hz).
+            var appliedDelta = abs(hue - ring.appliedHues[group])
+            if appliedDelta > 0.5 { appliedDelta = 1 - appliedDelta }
+            if appliedDelta >= 0.008 {
+                ring.appliedHues[group] = hue
+                ring.entities[group].model?.materials = [Self.material(hue: hue)]
+            }
         }
     }
 

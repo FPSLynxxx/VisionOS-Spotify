@@ -105,6 +105,14 @@ struct SpotifyTrack: Identifiable, Equatable, Hashable {
     var id: Int { rowIndex }
 }
 
+/// Live search results scraped from Spotify's `/search/<query>` route for native SwiftUI `SearchView`.
+struct SpotifySearchResults: Equatable {
+    var query: String = ""
+    var topResult: CoverflowItem?
+    var songs: [SpotifyTrack] = []
+    var items: [CoverflowItem] = []
+}
+
 struct SpotifyPlaybackState: Equatable {
     var title: String = ""
     var artist: String = ""
@@ -135,6 +143,8 @@ struct SpotifyPlaybackState: Equatable {
     var contextIsGuess: Bool = true
     /// Tracklist rows collected for `pagePath` (empty on non-tracklist pages).
     var tracks: [SpotifyTrack] = []
+    /// Scraped results when the hidden page is on `/search/<query>`.
+    var searchResults = SpotifySearchResults()
 
     var formattedLabel: String? {
         if !title.isEmpty && !artist.isEmpty {
@@ -200,6 +210,16 @@ final class SpotifyMediaBridge {
     /// Play one tracklist row of a route.
     func playTrack(path: String, rowIndex: Int) {
         callPageHelper("__visionPlayRow", arguments: [path, rowIndex])
+    }
+
+    /// Navigate the hidden page to `/search/<query>` and wait for results to render.
+    func searchSpotify(query: String) {
+        callPageHelper("__visionSearch", arguments: [query])
+    }
+
+    /// Play a song row directly from the current `/search/<query>` page.
+    func playSearchTrack(rowIndex: Int) {
+        callPageHelper("__visionPlaySearchRow", arguments: [rowIndex])
     }
 
     /// Make this web player Spotify's active Connect device (transfers playback from phone/desktop).
@@ -427,6 +447,46 @@ final class SpotifyMediaBridge {
             )
         }
 
+        var searchResults = SpotifySearchResults()
+        if let rawSearch = dict["searchResults"] as? [String: Any] {
+            searchResults.query = (rawSearch["query"] as? String) ?? ""
+            if let top = rawSearch["topResult"] as? [String: Any],
+               let topTitle = top["title"] as? String, !topTitle.isEmpty,
+               let topHref = top["href"] as? String, !topHref.isEmpty {
+                searchResults.topResult = CoverflowItem(
+                    id: topHref,
+                    title: topTitle,
+                    subtitle: (top["subtitle"] as? String) ?? "",
+                    artworkURL: (top["artworkURL"] as? String) ?? "",
+                    href: topHref,
+                    kind: .other
+                )
+            }
+            searchResults.songs = ((rawSearch["songs"] as? [[String: Any]]) ?? []).compactMap { row in
+                guard let rowIndex = row["rowIndex"] as? Int,
+                      let rowTitle = row["title"] as? String, !rowTitle.isEmpty else { return nil }
+                return SpotifyTrack(
+                    rowIndex: rowIndex,
+                    title: rowTitle,
+                    artist: (row["artist"] as? String) ?? "",
+                    duration: (row["duration"] as? String) ?? "",
+                    artworkURL: (row["artworkURL"] as? String) ?? ""
+                )
+            }
+            searchResults.items = ((rawSearch["items"] as? [[String: Any]]) ?? []).compactMap { item in
+                guard let itemTitle = item["title"] as? String, !itemTitle.isEmpty,
+                      let itemHref = item["href"] as? String, !itemHref.isEmpty else { return nil }
+                return CoverflowItem(
+                    id: itemHref,
+                    title: itemTitle,
+                    subtitle: (item["subtitle"] as? String) ?? "",
+                    artworkURL: (item["artworkURL"] as? String) ?? "",
+                    href: itemHref,
+                    kind: .other
+                )
+            }
+        }
+
         let state = SpotifyPlaybackState(
             title: title,
             artist: artist,
@@ -450,7 +510,8 @@ final class SpotifyMediaBridge {
             pagePath: pagePath,
             contextPath: contextPath,
             contextIsGuess: contextIsGuess,
-            tracks: tracks
+            tracks: tracks,
+            searchResults: searchResults
         )
 
         onStateUpdate?(state, artworkURL == lastArtworkURL ? cachedArtworkImage : nil)
@@ -700,7 +761,7 @@ final class SpotifyMediaBridge {
                     result = 'already playing here';
                 } else {
                     const mine = Array.from(rows).find(row => !row.querySelector('#listrow-title-device-picker-header')
-                        && /this web browser/i.test(row.innerText));
+                        && /this web browser/i.test(row.textContent || ''));
                     if (mine) {
                         pageClick(mine.querySelector('[data-encore-id="listRowTitle"]') || mine);
                         await new Promise(r => setTimeout(r, 1200));
@@ -778,6 +839,105 @@ final class SpotifyMediaBridge {
                 row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
             }
         };
+        window.__visionSearch = async function(query) {
+            const trimmed = (query || '').trim();
+            const targetPath = trimmed ? '/search/' + encodeURIComponent(trimmed) : '/search';
+            visionNavigate(targetPath);
+            if (!trimmed) { scheduleRead(); return; }
+            await waitFor(() => window.location.pathname.startsWith('/search/')
+                && (document.querySelector('[data-testid="tracklist-row"]') || document.querySelector('[data-encore-id="card"]')), 8000);
+            scheduleRead();
+        };
+
+        window.__visionPlaySearchRow = function(rowIndex) {
+            const row = document.querySelector('[aria-rowindex="' + rowIndex + '"] [data-testid="tracklist-row"]')
+                || document.querySelectorAll('[data-testid="tracklist-row"]')[Math.max(0, rowIndex - 1)];
+            if (!row) return;
+            const play = row.querySelector('button[aria-label^="Play"]');
+            if (play) {
+                pageClick(play);
+            } else {
+                const r = row.getBoundingClientRect();
+                row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+            }
+        };
+
+        function readSearchResults(pagePath) {
+            if (!pagePath || !pagePath.startsWith('/search/')) return { query: '', topResult: null, songs: [], items: [] };
+            let query = '';
+            try { query = decodeURIComponent(pagePath.slice('/search/'.length).split('/')[0] || ''); } catch (_) {}
+
+            let topResult = null;
+            const hero = document.querySelector('[data-testid="herocard-click-handler"]');
+            if (hero) {
+                const container = hero.closest('section, [data-testid="top-result-card"]') || hero.parentElement || hero;
+                const link = container.querySelector('a[href^="/track/"], a[href^="/artist/"], a[href^="/album/"], a[href^="/playlist/"]');
+                const img = container.querySelector('img[src^="https://"]');
+                const titleNode = (link && link.textContent && link.textContent.trim()) ? link : container.querySelector('div[data-encore-id="text"], p[data-encore-id="text"]');
+                const topTitle = titleNode ? titleNode.textContent.trim() : '';
+                if (topTitle && link) {
+                    topResult = {
+                        title: topTitle,
+                        subtitle: 'Top Result',
+                        artworkURL: img ? img.getAttribute('src') : '',
+                        href: link.getAttribute('href') || ''
+                    };
+                }
+            }
+
+            const songs = [];
+            const seenRows = new Set();
+            document.querySelectorAll('[data-testid="tracklist-row"]').forEach((row, idx) => {
+                if (songs.length >= 20) return;
+                const holder = row.closest('[aria-rowindex]');
+                const rowIndex = holder ? parseInt(holder.getAttribute('aria-rowindex'), 10) : (idx + 1);
+                if (isNaN(rowIndex) || seenRows.has(rowIndex)) return;
+                seenRows.add(rowIndex);
+                const titleEl = row.querySelector('[data-testid="internal-track-link"] div') || row.querySelector('[data-testid="internal-track-link"]');
+                const title = titleEl ? titleEl.textContent.trim() : '';
+                if (!title) return;
+                const artists = Array.from(row.querySelectorAll('a[href^="/artist/"]')).map(a => a.textContent.trim()).filter(Boolean);
+                let duration = '';
+                row.querySelectorAll('div, span').forEach(el => {
+                    const t = (el.textContent || '').trim();
+                    if (el.children.length === 0 && /^\\d{1,2}:\\d{2}$/.test(t)) duration = t;
+                });
+                const img = row.querySelector('img[src^="https://"]');
+                songs.push({
+                    rowIndex, title,
+                    artist: Array.from(new Set(artists)).join(', '),
+                    duration,
+                    artworkURL: img ? img.getAttribute('src') : ''
+                });
+            });
+
+            const items = [];
+            const seenHrefs = new Set();
+            for (const card of document.querySelectorAll('[data-encore-id="card"][aria-labelledby^="card-title-spotify:"]')) {
+                if (items.length >= 24) break;
+                const titleId = card.getAttribute('aria-labelledby');
+                const m = /^card-title-(spotify:(playlist|album|artist|show):[^-\\s]+)(-\\d+)?$/.exec(titleId || '');
+                if (!m) continue;
+                const parts = m[1].split(':');
+                const href = '/' + parts[1] + '/' + parts[2];
+                if (seenHrefs.has(href)) continue;
+                seenHrefs.add(href);
+                const titleEl = document.getElementById(titleId);
+                const subEl = document.getElementById(titleId.replace('card-title-', 'card-subtitle-'));
+                const img = card.querySelector('img[src^="https://"]');
+                const itemTitle = titleEl ? titleEl.textContent.trim() : '';
+                if (!itemTitle) continue;
+                items.push({
+                    title: itemTitle,
+                    subtitle: subEl ? subEl.textContent.trim() : '',
+                    artworkURL: img ? img.getAttribute('src') : '',
+                    href
+                });
+            }
+
+            return { query, topResult, songs, items };
+        }
+
         function readMetadata() {
             const ms = navigator.mediaSession && navigator.mediaSession.metadata;
             const playPauseBtn = document.querySelector('button[data-testid="control-button-playpause"]');
@@ -843,7 +1003,8 @@ final class SpotifyMediaBridge {
                     .find(a => /^\\/(playlist|album|collection)\\//.test(a.getAttribute('href'))));
             const contextName = (contextEl && contextEl.textContent) ? contextEl.textContent.trim() : album;
             const contextLink = contextEl || document.querySelector('a[data-testid="context-item-link"][href^="/album/"]');
-            const contextPath = contextLink ? new URL(contextLink.getAttribute('href'), location.origin).pathname : '';
+            const contextHref = contextLink && contextLink.getAttribute('href');
+            const contextPath = contextHref ? new URL(contextHref, location.origin).pathname : '';
             const contextIsGuess = !contextEl;
 
             const lyricsBtn = bar.querySelector('button[data-testid="lyrics-button"]')
@@ -972,13 +1133,14 @@ final class SpotifyMediaBridge {
             const isLoggedIn = !document.querySelector('[data-testid="login-button"]');
             const pagePath = window.location.pathname;
             const tracks = readTrackRows(pagePath);
+            const searchResults = readSearchResults(pagePath);
 
             const payload = {
                 title, artist, album, contextName, contextPath, contextIsGuess, artworkURL,
                 isPlaying, isShuffled, repeatMode, isLiked,
                 hasLyrics, lyricsLines, activeLyricIndex, coverflowItems,
                 positionText, durationText, progress, volume,
-                userName, isLoggedIn, pagePath, tracks
+                userName, isLoggedIn, pagePath, tracks, searchResults
             };
             const serialized = JSON.stringify(payload);
             if (serialized === lastPayload) return;
