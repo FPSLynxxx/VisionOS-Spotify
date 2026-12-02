@@ -67,7 +67,14 @@ struct ImmersiveView: View {
             SpatialTapGesture()
                 .targetedToAnyEntity()
                 .onEnded { value in
-                    if let key = scene.ringKey(for: value.entity) { playRingKey(key) }
+                    guard let key = scene.ringKey(for: value.entity) else { return }
+                    if scene.isFocused(key: key) {
+                        model.togglePlayPause()
+                    } else {
+                        // Optimistic focus on frame 1: immediately glide ring & animate card/stage before Spotify responds.
+                        scene.selectCard(key: key)
+                        playRingKey(key)
+                    }
                 }
         )
         .gesture(
@@ -85,19 +92,19 @@ struct ImmersiveView: View {
                         dragStartHand = start
                         let delta = hand - start
                         guard simd_length(delta) > 0.03 else { return }
-                        // Pulling toward you (the ring centre) grabs the song; sideways spins the ring.
-                        let inward = simd_length(SIMD2(start.x, start.z)) - simd_length(SIMD2(hand.x, hand.z))
-                        let sideways = simd_length(SIMD2(delta.x, delta.z)) - abs(inward)
-                        if inward > 0.02 && inward > sideways {
+                        // Lifting upward toward the stage grabs the song to play; sideways spins the ring.
+                        let upward = delta.y
+                        let horizontal = simd_length(SIMD2(delta.x, delta.z))
+                        if upward > 0.025 && upward > horizontal * 1.1 {
                             dragMode = .grab
-                            scene.beginGrab(value.entity, hand: start)
+                            scene.beginLift(value.entity, hand: start)
                         } else {
                             dragMode = .spin
                         }
                     }
                     switch dragMode {
                     case .grab:
-                        scene.moveGrab(hand: hand)
+                        scene.moveLift(hand: hand)
                     case .movePanel:
                         scene.movePanel(hand: hand)
                     case .spin:
@@ -111,14 +118,8 @@ struct ImmersiveView: View {
                 }
                 .onEnded { value in
                     if dragMode == .grab {
-                        let hand = value.convert(value.location3D, from: .local, to: .scene)
-                        let predicted = value.convert(value.predictedEndLocation3D, from: .local, to: .scene)
-                        if let key = scene.endGrab(hand: hand, predictedEnd: predicted) {
-                            Task {
-                                // Let the card land on the marker before the song changes.
-                                try? await Task.sleep(for: .milliseconds(350))
-                                playRingKey(key)
-                            }
+                        if let key = scene.endLift() {
+                            playRingKey(key)
                         }
                     } else if dragMode == .spin, let start = ringDragStart {
                         // Add smooth flick inertia from predicted end translation, then snap cleanly to a card.
@@ -223,83 +224,77 @@ struct ImmersiveView: View {
     }
 }
 
-/// Floating synced lyrics panel beside the giant 3D vinyl stage.
+/// Large transparent synced lyrics floating directly above the giant 3D vinyl stage.
 private struct ImmersiveLyricsView: View {
     @ObservedObject var model: SpotifyWebViewModel
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Lyrics", systemImage: "quote.bubble.fill")
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(.white.opacity(0.92))
-                Spacer()
-                Button {
-                    model.immersiveShowsLyrics = false
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .frame(width: 34, height: 34)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-            }
+    private var activeIndex: Int {
+        model.playback.activeLyricIndex
+    }
 
+    private var lines: [String] {
+        model.playback.lyricsLines
+    }
+
+    private func lyric(at index: Int) -> String? {
+        guard index >= 0, index < lines.count else { return nil }
+        let text = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "♪" : text
+    }
+
+    var body: some View {
+        VStack(spacing: 14) {
             if !model.playback.hasLyrics {
-                Text("No synced lyrics for this track")
-                    .font(.headline)
-                    .foregroundStyle(.white.opacity(0.6))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.playback.lyricsLines.isEmpty {
-                VStack(spacing: 10) {
-                    ProgressView().tint(.white)
-                    Text("Loading lyrics…")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.65))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                EmptyView()
+            } else if lines.isEmpty {
+                Text("Loading lyrics…")
+                    .font(.system(size: 32, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.62))
+                    .shadow(color: .black.opacity(0.6), radius: 12, y: 3)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: false) {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            ForEach(Array(model.playback.lyricsLines.enumerated()), id: \.offset) { idx, line in
-                                let isActive = idx == model.playback.activeLyricIndex
-                                let isPast = model.playback.activeLyricIndex >= 0 && idx < model.playback.activeLyricIndex
-                                Button {
-                                    model.seekToLyric(index: idx)
-                                } label: {
-                                    Text(line.isEmpty ? "♪" : line)
-                                        .font(isActive ? .title2.weight(.bold) : .headline.weight(.semibold))
-                                        .foregroundStyle(
-                                            isActive
-                                                ? Color.white
-                                                : (isPast ? Color.white.opacity(0.36) : Color.white.opacity(0.68))
-                                        )
-                                        .multilineTextAlignment(.leading)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.vertical, 3)
-                                }
-                                .buttonStyle(.plain)
-                                .hoverEffect(.highlight)
-                                .id(idx)
-                            }
-                        }
-                        .padding(.vertical, 16)
+                let currentIdx = activeIndex >= 0 ? activeIndex : 0
+                if let prev = lyric(at: currentIdx - 1) {
+                    Text(prev)
+                        .font(.system(size: 28, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.36))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(1)
+                        .shadow(color: .black.opacity(0.55), radius: 10, y: 2)
+                        .transition(.opacity)
+                }
+
+                if let current = lyric(at: currentIdx) {
+                    Text(current)
+                        .font(.system(size: 54, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.75)
+                        .shadow(color: .black.opacity(0.72), radius: 16, y: 4)
+                        .id("active-\(currentIdx)")
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
+
+                if let next = lyric(at: currentIdx + 1) {
+                    Button {
+                        model.seekToLyric(index: currentIdx + 1)
+                    } label: {
+                        Text(next)
+                            .font(.system(size: 32, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.56))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(1)
+                            .shadow(color: .black.opacity(0.55), radius: 10, y: 2)
                     }
-                    .onChange(of: model.playback.activeLyricIndex) { _, newIndex in
-                        guard newIndex >= 0 else { return }
-                        withAnimation(.easeInOut(duration: 0.35)) {
-                            proxy.scrollTo(newIndex, anchor: .center)
-                        }
-                    }
+                    .buttonStyle(.plain)
+                    .transition(.opacity)
                 }
             }
         }
-        .padding(24)
-        .frame(width: 440, height: 500)
-        .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .padding(.horizontal, 24)
+        .frame(width: 1180, height: 260, alignment: .bottom)
+        .background(Color.clear)
+        .animation(.easeInOut(duration: 0.35), value: activeIndex)
     }
 }
 
@@ -395,26 +390,35 @@ private struct ImmersiveControls: View {
             }
             .padding(.horizontal, 8)
 
-            // Feature Toggles + Visualizer Style
+            // Feature Toggles + 360° Visualizer Cycle (Dome → Aurora → Galaxy → Off)
             HStack(spacing: 8) {
                 Toggle(isOn: $model.immersiveShowsRing) { Label("Ring", systemImage: "circle.dashed") }
                 Toggle(isOn: $model.immersiveShowsStage) { Label("Stage", systemImage: "opticaldisc") }
                 Toggle(isOn: $model.immersiveShowsLyrics) { Label("Lyrics", systemImage: "quote.bubble") }
-                Toggle(isOn: $model.immersiveShowsVisualizer) {
-                    Label(model.immersiveVisualizerMode == .drift ? "Drift" : "Rings", systemImage: "sparkles")
-                }
-                if model.immersiveShowsVisualizer {
-                    Button {
-                        model.immersiveVisualizerMode = model.immersiveVisualizerMode == .spectrum ? .drift : .spectrum
-                    } label: {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                            .frame(width: 36, height: 36)
-                            .contentShape(Circle())
+                Button {
+                    if !model.immersiveShowsVisualizer {
+                        model.immersiveShowsVisualizer = true
+                        model.immersiveVisualizerMode = .dome
+                    } else if model.immersiveVisualizerMode == .galaxy {
+                        model.immersiveShowsVisualizer = false
+                    } else {
+                        model.immersiveVisualizerMode = model.immersiveVisualizerMode.next
                     }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .help("Switch Visualizer Style (Spectrum Rings / Ambient Drift)")
+                } label: {
+                    Label(
+                        model.immersiveShowsVisualizer ? model.immersiveVisualizerMode.label : "Viz Off",
+                        systemImage: model.immersiveShowsVisualizer ? model.immersiveVisualizerMode.icon : "sparkles"
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(model.immersiveShowsVisualizer ? Color.black : Color.white.opacity(0.75))
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .background(Capsule().fill(model.immersiveShowsVisualizer ? spotifyGreen : Color.white.opacity(0.12)))
+                    .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .help("Cycle 360° Visualizer: Dome → Aurora → Galaxy → Off")
                 Toggle(isOn: $model.immersiveShowsProfiler) {
                     Image(systemName: "gauge.with.dots.needle.33percent")
                 }
@@ -562,17 +566,16 @@ final class ImmersiveScene {
     private var ringStep: Float = 0.2
     private var ringIsFullCircle = false
 
-    // Grab and toss
+    // Lift-up-to-stage
     private var grabbedKey: String?
     private var grabOffset: SIMD3<Float> = .zero
-    private var holdAnchor: SIMD3<Float> = .zero
-    private var holdStart: Float = 0
+    private var liftOriginY: Float = 0
     private var isArmed = false
-    /// Outline left in the ring where the held card belongs.
+    /// Outline left in the ring where the lifted card belongs.
     private let slotOutline = Entity()
-    /// Glow behind a held card once it has been held still long enough to throw.
+    /// Glow behind a lifted card once raised past the play threshold (+12 cm).
     private let armedGlow: ModelEntity
-    private static let holdToArm: Float = 0.42
+    private static let liftPlayThreshold: Float = 0.12
     private static let slideDuration: TimeInterval = 0.28
 
     private var visualizer: SpectrumRingsVisualizer?
@@ -582,6 +585,11 @@ final class ImmersiveScene {
     private var badgeMeshCache: [String: MeshResource] = [:]
     private static let textureCacheLimit = 80
     private var artworkPlane: ModelEntity
+    private var artworkNext: ModelEntity
+    private var artworkFadeProgress: Float?
+    private var artworkGeneration = 0
+    private var stageScaleSettle: Float = 1.0
+    private static let artworkFadeDuration: Float = 0.45
 
     /// Holds the SwiftUI control panel and its grab bar so they move together.
     private let panelRoot = Entity()
@@ -635,10 +643,17 @@ final class ImmersiveScene {
             materials: [UnlitMaterial(color: UIColor(white: 0.08, alpha: 1))]
         )
         sleeveBack.position = [0, 0, -0.015]
+        let coverMesh = MeshResource.generatePlane(width: 1.3, height: 1.3, cornerRadius: 0.06)
         artworkPlane = ModelEntity(
-            mesh: .generatePlane(width: 1.3, height: 1.3, cornerRadius: 0.06),
+            mesh: coverMesh,
             materials: [UnlitMaterial(color: UIColor(white: 0.15, alpha: 1))]
         )
+        artworkNext = ModelEntity(
+            mesh: coverMesh,
+            materials: [UnlitMaterial(color: UIColor(white: 0.15, alpha: 1))]
+        )
+        artworkNext.position = [0, 0, 0.003]
+        artworkNext.isEnabled = false
 
         // Spinning Vinyl Disc (black grooves + album-tinted center label + silver spindle)
         let disc = ModelEntity(
@@ -670,6 +685,7 @@ final class ImmersiveScene {
         stageContent.addChild(vinylRoot)
         stageContent.addChild(sleeveBack)
         stageContent.addChild(artworkPlane)
+        stageContent.addChild(artworkNext)
         stage.addChild(stageContent)
 
         var indicatorMaterial = UnlitMaterial(color: UIColor(red: 0.114, green: 0.725, blue: 0.329, alpha: 1))
@@ -769,9 +785,9 @@ final class ImmersiveScene {
         stage.scale = SIMD3(repeating: stageSize / 1.3)
         stage.position = [0, eyeHeight + 0.12 + stageSize / 2, -ringRadius]
 
-        // Floating lyrics angle gently toward the user on the left side of the stage.
-        lyricsAnchor.position = [-1.18, eyeHeight + 0.12 + stageSize / 2, -ringRadius + 0.35]
-        lyricsAnchor.orientation = simd_quatf(angle: 0.32, axis: [0, 1, 0])
+        // Large transparent lyrics float directly above the stage cover, centered and facing the user.
+        lyricsAnchor.position = [0, eyeHeight + 0.12 + stageSize + 0.24, -ringRadius + 0.08]
+        lyricsAnchor.orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
     }
 
     // MARK: Movable player panel
@@ -822,9 +838,11 @@ final class ImmersiveScene {
         }
         time += deltaTime
 
-        // Levitating 3D vinyl stage animation
+        // Levitating 3D vinyl stage animation + silky artwork crossfade
         if stage.isEnabled {
             stageContent.position.y = sin(time * 1.1) * 0.018
+            stageScaleSettle += (1.0 - stageScaleSettle) * min(1, deltaTime * 5.0)
+            stageContent.scale = SIMD3(repeating: stageScaleSettle)
             let targetSlide: Float = isPlaying ? 1.0 : 0.0
             vinylSlide += (targetSlide - vinylSlide) * min(1, deltaTime * 4.0)
             vinylRoot.position.x = vinylSlide * 0.44
@@ -832,15 +850,28 @@ final class ImmersiveScene {
                 vinylSpinAngle -= deltaTime * 1.15 // ~33⅓ RPM visual feel
                 vinylRoot.orientation = simd_quatf(angle: vinylSpinAngle, axis: [0, 0, 1])
             }
+            if var progress = artworkFadeProgress {
+                progress = min(1, progress + deltaTime / Self.artworkFadeDuration)
+                let eased = progress * progress * (3 - 2 * progress)
+                if progress >= 1 {
+                    artworkFadeProgress = nil
+                    if let mats = artworkNext.model?.materials {
+                        artworkPlane.model?.materials = mats
+                    }
+                    artworkNext.isEnabled = false
+                } else {
+                    artworkFadeProgress = progress
+                    artworkNext.components.set(OpacityComponent(opacity: eased))
+                }
+            }
         }
 
         if ringRoot.isEnabled {
-            displayedRingAngle += (ringAngle - displayedRingAngle) * min(1, deltaTime * 6)
+            displayedRingAngle += (ringAngle - displayedRingAngle) * min(1, deltaTime * 4.8)
             ringRoot.orientation = simd_quatf(angle: displayedRingAngle, axis: [0, 1, 0])
             if ringIndicator.parent != nil {
                 ringIndicator.components.set(OpacityComponent(opacity: 0.55 + 0.35 * sin(time * 3)))
             }
-            armHeldCardIfReady()
         }
 
         // Smooth 2-sphere GPU opacity crossfade (zero per-frame texture uploads!).
@@ -921,20 +952,26 @@ final class ImmersiveScene {
         Float(index) * ringStep
     }
 
+    func isFocused(key: String) -> Bool {
+        focusedKey == key
+    }
+
     /// Slot of card `index`, in ring coordinates: facing the centre, tilted back slightly.
-    private func slotTransform(index: Int, scale: Float) -> Transform {
+    /// The focused card steps slightly forward toward the user and scales up smoothly.
+    private func slotTransform(index: Int, focused: Bool) -> Transform {
         let angle = cardAngle(index: index)
+        let r = focused ? ringRadius - 0.10 : ringRadius
         return Transform(
-            scale: SIMD3(repeating: scale),
+            scale: SIMD3(repeating: focused ? 1.14 : 1.0),
             rotation: simd_quatf(angle: -angle, axis: [0, 1, 0]) * simd_quatf(angle: -0.08, axis: [1, 0, 0]),
-            translation: [sin(angle) * ringRadius, 0, -cos(angle) * ringRadius]
+            translation: [sin(angle) * r, focused ? 0.025 : 0, -cos(angle) * r]
         )
     }
 
     private func layoutCards(animated: Bool) {
         for (index, entry) in ringEntries.enumerated() {
             guard let card = cardsByKey[entry.key], card.parent === ringRoot else { continue }
-            let slot = slotTransform(index: index, scale: entry.key == focusedKey ? 1.1 : 1)
+            let slot = slotTransform(index: index, focused: entry.key == focusedKey)
             if animated {
                 card.move(to: slot, relativeTo: ringRoot, duration: Self.slideDuration, timingFunction: .easeInOut)
             } else {
@@ -953,6 +990,14 @@ final class ImmersiveScene {
         return min(max(index, 0), count - 1)
     }
 
+    /// Optimistic immediate selection when a card is tapped: glides ring to center and smoothly
+    /// animates card elevation/scale on frame 1 (zero wait for Spotify bridge latency).
+    func selectCard(key: String) {
+        guard let index = ringEntries.firstIndex(where: { $0.key == key }) else { return }
+        applyFocus(at: index, animated: true)
+        stageScaleSettle = 0.965
+    }
+
     /// Turn the ring so the playing song's card is straight ahead, enlarge it and frame it.
     func focusSong(title: String) {
         focusedTitle = title
@@ -960,12 +1005,39 @@ final class ImmersiveScene {
             ringIndicator.removeFromParent()
             return
         }
+        applyFocus(at: index, animated: true)
+    }
+
+    private func applyFocus(at index: Int, animated: Bool) {
         let entry = ringEntries[index]
         guard entry.key != focusedKey, let card = cardsByKey[entry.key] else { return }
-        if let previous = focusedKey.flatMap({ cardsByKey[$0] }), previous.parent === ringRoot { previous.scale = .one }
+
+        let previousKey = focusedKey
         focusedKey = entry.key
-        PerfMonitor.shared.mark("song → \(title)")
-        if card.parent === ringRoot { card.scale = SIMD3(repeating: 1.1) }
+        PerfMonitor.shared.mark("song → \(entry.title)")
+
+        // Smoothly settle previously focused card back into the ring.
+        if let prevKey = previousKey,
+           let prevIndex = ringEntries.firstIndex(where: { $0.key == prevKey }),
+           let prevCard = cardsByKey[prevKey],
+           prevCard.parent === ringRoot {
+            let homeSlot = slotTransform(index: prevIndex, focused: false)
+            if animated {
+                prevCard.move(to: homeSlot, relativeTo: ringRoot, duration: 0.35, timingFunction: .easeInOut)
+            } else {
+                prevCard.transform = homeSlot
+            }
+        }
+
+        // Smoothly elevate and enlarge the newly selected card.
+        if card.parent === ringRoot {
+            let focusSlot = slotTransform(index: index, focused: true)
+            if animated {
+                card.move(to: focusSlot, relativeTo: ringRoot, duration: 0.35, timingFunction: .easeInOut)
+            } else {
+                card.transform = focusSlot
+            }
+        }
         card.addChild(ringIndicator)
 
         let target = cardAngle(index: index)
@@ -973,70 +1045,75 @@ final class ImmersiveScene {
         ringAngle = target + turns * 2 * .pi
     }
 
-    // MARK: Grab, hold, toss
+    // MARK: Lift-up-to-stage
 
-    func beginGrab(_ entity: Entity, hand: SIMD3<Float>) {
+    /// Lift a card upward out of the ring; raising it +12 cm lights up the glow and releasing flies it into the stage.
+    func beginLift(_ entity: Entity, hand: SIMD3<Float>) {
         guard grabbedKey == nil, let key = ringKey(for: entity), let card = cardsByKey[key] else { return }
         grabbedKey = key
         slotOutline.transform = Transform(rotation: card.orientation, translation: card.position)
         ringRoot.addChild(slotOutline)
         card.setParent(root, preservingWorldTransform: true)
-        card.scale = SIMD3(repeating: 1.14)
+        liftOriginY = card.position.y
         grabOffset = card.position - hand
-        holdAnchor = hand
-        holdStart = time
         isArmed = false
+        card.scale = SIMD3(repeating: 1.08)
     }
 
-    func moveGrab(hand: SIMD3<Float>) {
+    func moveLift(hand: SIMD3<Float>) {
         guard let key = grabbedKey, let card = cardsByKey[key] else { return }
-        let position = hand + grabOffset
+        var position = hand + grabOffset
+        position.y = max(liftOriginY - 0.04, position.y)
         card.position = position
         card.orientation = simd_quatf(angle: atan2(-position.x, -position.z), axis: [0, 1, 0])
-        if !isArmed && simd_distance(hand, holdAnchor) > 0.06 {
-            holdAnchor = hand
-            holdStart = time
+
+        let lift = max(0, position.y - liftOriginY)
+        let progress = min(1, lift / Self.liftPlayThreshold)
+        card.scale = SIMD3(repeating: 1.08 + 0.18 * progress)
+
+        let nowArmed = lift >= Self.liftPlayThreshold
+        if nowArmed != isArmed {
+            isArmed = nowArmed
+            if nowArmed {
+                card.addChild(armedGlow)
+            } else {
+                armedGlow.removeFromParent()
+            }
         }
     }
 
-    /// Pulled at least 30 cm out of the ring and held steady for 0.42s: smoothly ramps up, then arms to throw.
-    private func armHeldCardIfReady() {
-        guard let key = grabbedKey, !isArmed, let card = cardsByKey[key],
-              simd_length(SIMD2(card.position.x, card.position.z)) < ringRadius - 0.30 else { return }
-        let charge = min(1, max(0, (time - holdStart) / Self.holdToArm))
-        card.scale = SIMD3(repeating: 1.14 + 0.14 * charge)
-        guard charge >= 1 else { return }
-        isArmed = true
-        card.scale = SIMD3(repeating: 1.32)
-        card.addChild(armedGlow)
-    }
-
-    func endGrab(hand: SIMD3<Float>, predictedEnd: SIMD3<Float>) -> String? {
+    /// Release the lifted card. If raised >= 12 cm, fly it smoothly into the giant vinyl stage & play it;
+    /// otherwise glide it cleanly back into its ring slot.
+    func endLift() -> String? {
         guard let key = grabbedKey, let card = cardsByKey[key] else { return nil }
+        let shouldPlay = isArmed
         grabbedKey = nil
+        isArmed = false
         slotOutline.removeFromParent()
         armedGlow.removeFromParent()
 
-        let marker = ringRoot.position + SIMD3<Float>(0, 0, -ringRadius)
-        let throwVector = predictedEnd - hand
-        let toMarker = marker - card.position
-        let tossed = isArmed
-            && simd_length(throwVector) > 0.14
-            && simd_length(toMarker) > 0.001
-            && simd_dot(simd_normalize(throwVector), simd_normalize(toMarker)) > 0.55
-        isArmed = false
-
-        card.setParent(ringRoot, preservingWorldTransform: true)
-        if tossed, let from = ringEntries.firstIndex(where: { $0.key == key }) {
-            let front = frontIndex
-            let entry = ringEntries.remove(at: from)
-            ringEntries.insert(entry, at: min(front, ringEntries.count))
-            let target = cardAngle(index: front)
-            let turns = ((ringAngle - target) / (2 * .pi)).rounded()
-            ringAngle = target + turns * 2 * .pi
+        guard shouldPlay else {
+            card.setParent(ringRoot, preservingWorldTransform: true)
+            layoutCards(animated: true)
+            return nil
         }
-        layoutCards(animated: true)
-        return tossed ? key : nil
+
+        // Fly the card straight up into the giant 3D stage cover, then settle it cleanly into the front ring slot.
+        let stageTarget = Transform(
+            scale: SIMD3(repeating: 1.45),
+            rotation: simd_quatf(angle: 0, axis: [0, 1, 0]),
+            translation: stage.position + SIMD3<Float>(0, 0, 0.04)
+        )
+        card.move(to: stageTarget, relativeTo: root, duration: 0.28, timingFunction: .easeIn)
+        selectCard(key: key)
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(290))
+            guard let self, let activeCard = self.cardsByKey[key], activeCard.parent === self.root else { return }
+            activeCard.setParent(self.ringRoot, preservingWorldTransform: true)
+            self.layoutCards(animated: true)
+        }
+        return key
     }
 
     private func makeCard(for entry: RingEntry) -> ModelEntity {
@@ -1152,12 +1229,19 @@ final class ImmersiveScene {
         // 4. Refresh the radial floor glow to match.
         updateFloorGlow(palette: target)
 
-        // 5. Upload crisp cover art texture to the 3D stage sleeve.
+        // 5. Crossfade crisp cover art smoothly onto the 3D stage sleeve.
+        artworkGeneration += 1
+        let generation = artworkGeneration
         let started = CACurrentMediaTime()
         Task {
-            guard let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color)) else { return }
+            guard let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color)),
+                  generation == artworkGeneration else { return }
             PerfMonitor.shared.recordAsync("cover texture", seconds: CACurrentMediaTime() - started)
-            artworkPlane.model?.materials = [Self.texturedMaterial(texture)]
+            artworkNext.model?.materials = [Self.texturedMaterial(texture)]
+            artworkNext.components.set(OpacityComponent(opacity: 0))
+            artworkNext.isEnabled = true
+            artworkFadeProgress = 0
+            stageScaleSettle = 0.965
         }
     }
 
