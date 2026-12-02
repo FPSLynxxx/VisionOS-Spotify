@@ -321,7 +321,10 @@ final class SpotifyMediaBridge {
         let js = """
         (function() {
             \(Self.clickHelperJS)
-            const lines = document.querySelectorAll('[data-testid="fullscreen-lyric"]');
+            let lines = document.querySelectorAll('[data-testid="fullscreen-lyric"]');
+            if (!lines || !lines.length) {
+                lines = document.querySelectorAll('[data-testid="lyrics-line"], [class*="lyricsContent-lyric"]');
+            }
             if (lines && lines[\(index)]) {
                 __visionClick(lines[\(index)]);
             }
@@ -641,7 +644,22 @@ final class SpotifyMediaBridge {
             (function() {
                 \(Self.clickHelperJS)
                 const btn = document.querySelector('button[data-testid="control-button-playpause"]');
+                if (!btn) return;
+                const before = (btn.getAttribute('aria-label') || '').toLowerCase();
                 __visionClick(btn);
+                // If Spotify Connect dropped after visionOS sleep, re-claim this browser and retry once.
+                setTimeout(async () => {
+                    const after = (btn.getAttribute('aria-label') || '').toLowerCase();
+                    if (after === before && before.includes('play')) {
+                        if (window.__visionClaimPlayback) {
+                            await window.__visionClaimPlayback();
+                            const retryBtn = document.querySelector('button[data-testid="control-button-playpause"]');
+                            if (retryBtn && (retryBtn.getAttribute('aria-label') || '').toLowerCase().includes('play')) {
+                                __visionClick(retryBtn);
+                            }
+                        }
+                    }
+                }, 650);
             })();
             """
         }
@@ -939,7 +957,7 @@ final class SpotifyMediaBridge {
                     topResult = {
                         title: topTitle,
                         subtitle: 'Top Result',
-                        artworkURL: img ? img.getAttribute('src') : '',
+                        artworkURL: bestImgSrc(img),
                         href: link.getAttribute('href') || ''
                     };
                 }
@@ -990,7 +1008,7 @@ final class SpotifyMediaBridge {
                 items.push({
                     title: itemTitle,
                     subtitle: subEl ? subEl.textContent.trim() : '',
-                    artworkURL: img ? img.getAttribute('src') : '',
+                    artworkURL: bestImgSrc(img),
                     href
                 });
             }
@@ -1081,7 +1099,9 @@ final class SpotifyMediaBridge {
                 lyricsLines.push(text);
                 const cls = (typeof el.className === 'string' ? el.className : '') || '';
                 const styleColor = window.getComputedStyle(el).color || '';
-                if (cls.includes('active') || el.getAttribute('aria-current') === 'true' || styleColor === 'rgb(255, 255, 255)') {
+                const isBrightWhite = styleColor === 'rgb(255, 255, 255)'
+                    || /^rgba\\(\\s*255,\\s*255,\\s*255,\\s*(0\\.9|1(\\.0*)?)\\)/.test(styleColor);
+                if (cls.includes('active') || el.getAttribute('aria-current') === 'true' || el.getAttribute('data-active') === 'true' || isBrightWhite) {
                     activeLyricIndex = idx;
                 }
             });

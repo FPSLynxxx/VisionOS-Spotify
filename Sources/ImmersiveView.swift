@@ -41,7 +41,16 @@ struct ImmersiveView: View {
                     scene.tick(deltaTime: Float(event.deltaTime), isPlaying: model.isPlaying)
                 }
             }
-        } update: { _, _ in
+        } update: { _, attachments in
+            if let profiler = attachments.entity(for: "profiler"), profiler.parent == nil {
+                scene.attachBesidePanel(profiler)
+            }
+            if let lyrics = attachments.entity(for: "lyrics"), lyrics.parent == nil {
+                scene.attachStageLyrics(lyrics)
+            }
+            if let stageTitle = attachments.entity(for: "stageTitle"), stageTitle.parent == nil {
+                scene.attachStageTitle(stageTitle)
+            }
             scene.setVisible(
                 ring: model.immersiveShowsRing,
                 stage: model.immersiveShowsStage,
@@ -61,14 +70,10 @@ struct ImmersiveView: View {
                 }
             }
             Attachment(id: "lyrics") {
-                if model.immersiveShowsLyrics {
-                    ImmersiveLyricsView(model: model)
-                }
+                ImmersiveLyricsView(model: model)
             }
             Attachment(id: "stageTitle") {
-                if model.immersiveShowsStage {
-                    ImmersiveStageTitleView(model: model)
-                }
+                ImmersiveStageTitleView(model: model)
             }
         }
         .gesture(
@@ -185,7 +190,9 @@ struct ImmersiveView: View {
             }
         }
         .onChange(of: model.playback.title) { _, title in
-            scene.focusSong(title: title)
+            if model.immersiveRingMode == .tracks {
+                scene.focusSong(title: title)
+            }
             model.ensureImmersiveLyricsLoaded()
         }
         .onChange(of: model.artworkImage) { _, image in
@@ -1076,7 +1083,7 @@ final class ImmersiveScene {
 
     func updateRing(entries: [RingEntry]) {
         let keys = entries.map(\.key)
-        guard keys != builtKeys, Set(keys) != Set(builtKeys) else { return }
+        guard keys != builtKeys else { return }
         PerfMonitor.shared.mark("ring rebuilt (\(entries.count) songs)")
 
         PerfMonitor.shared.measure("ring rebuild") {

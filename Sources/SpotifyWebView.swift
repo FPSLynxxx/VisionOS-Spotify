@@ -185,6 +185,30 @@ final class SpotifyWebViewModel: ObservableObject {
         didSet { UserDefaults.standard.set(immersiveVisualizerMode.rawValue, forKey: DefaultsKey.immersiveVizMode) }
     }
 
+    private var lastResumeCheck: Date = .distantPast
+
+    /// Called when the app returns to `.active` after visionOS sleep/backgrounding.
+    /// Ensures the hidden WKWebView process is alive and Spotify Connect is re-claimed so Play/Pause always works.
+    func handleAppBecameActive() {
+        guard Date().timeIntervalSince(lastResumeCheck) > 2.0 else { return }
+        lastResumeCheck = Date()
+        guard let webView else { return }
+
+        webView.evaluateJavaScript("Boolean(window.__visionSpotifyMediaBridgeInstalled && document.querySelector('button[data-testid=\"control-button-playpause\"]'))") { [weak self] result, error in
+            Task { @MainActor in
+                guard let self else { return }
+                if error != nil || (result as? Bool) != true {
+                    self.debugLog("Resume check: WebView unresponsive — reloading Spotify")
+                    self.didClaimPlayback = false
+                    webView.reload()
+                } else if !self.isPlaying {
+                    // Re-claim Connect device silently on resume in case Spotify transferred or dropped this browser.
+                    self.mediaBridge.claimPlayback()
+                }
+            }
+        }
+    }
+
     func toggleImmersive(open: OpenImmersiveSpaceAction, dismiss: DismissImmersiveSpaceAction) {
         Task {
             if isImmersiveOpen {
@@ -644,10 +668,10 @@ final class SpotifyWebViewModel: ObservableObject {
             isKaraokeMode = nextKaraoke
         }
 
-        // Click Spotify's in-page Lyrics button without reloading the page (zero audio pause!).
-        let onLyricsPage = webView?.url?.path == "/lyrics"
+        // Open /lyrics idempotently when entering Karaoke, toggle closed when exiting.
+        let onLyricsPage = playback.pagePath == "/lyrics" || webView?.url?.path == "/lyrics"
         if nextKaraoke && !onLyricsPage {
-            mediaBridge.clickLyricsButton()
+            mediaBridge.openLyricsIfNeeded()
         } else if !nextKaraoke && onLyricsPage {
             mediaBridge.clickLyricsButton()
         }
@@ -668,8 +692,8 @@ final class SpotifyWebViewModel: ObservableObject {
             isKaraokeMode = true
         }
         applyVisualModes()
-        if webView?.url?.path != "/lyrics" {
-            mediaBridge.clickLyricsButton()
+        if playback.pagePath != "/lyrics" {
+            mediaBridge.openLyricsIfNeeded()
         }
     }
 
@@ -687,10 +711,10 @@ final class SpotifyWebViewModel: ObservableObject {
         isLyricsMode.toggle()
         applyVisualModes()
 
-        // Pure SPA click — never calls webView.load() so playback never pauses or freezes!
-        let onLyricsPage = webView?.url?.path == "/lyrics"
+        // Pure SPA navigation — never calls webView.load() so playback never pauses or freezes!
+        let onLyricsPage = playback.pagePath == "/lyrics" || webView?.url?.path == "/lyrics"
         if isLyricsMode && !onLyricsPage {
-            mediaBridge.clickLyricsButton()
+            mediaBridge.openLyricsIfNeeded()
         } else if !isLyricsMode && onLyricsPage {
             mediaBridge.clickLyricsButton()
         }
@@ -957,6 +981,14 @@ struct SpotifyWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             syncState(webView)
+        }
+
+        // Recover automatically if visionOS terminated the hidden WebContent process while suspended.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            Task { @MainActor in
+                model.debugLog("WKWebView WebContent process terminated — reloading Spotify")
+                webView.reload()
+            }
         }
 
         // Handle target="_blank" / OAuth login popups (Google, Apple, Facebook) in the same WebView.

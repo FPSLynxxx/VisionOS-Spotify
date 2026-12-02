@@ -5,6 +5,7 @@ import SwiftUI
 struct VisionSpotifyApp: App {
     /// Shared by the window and the immersive space so both drive the same Spotify page.
     @StateObject private var model = SpotifyWebViewModel()
+    @Environment(\.scenePhase) private var scenePhase
     /// Up to 1.0 so the Digital Crown can take the environment all the way to 360°
     /// (the default progressive range stops short of full surround).
     @State private var immersionStyle: any ImmersionStyle = Self.progressiveStyle
@@ -17,6 +18,12 @@ struct VisionSpotifyApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(model: model)
+                .onChange(of: scenePhase) { _, newPhase in
+                    if newPhase == .active {
+                        configureAudioSession()
+                        model.handleAppBecameActive()
+                    }
+                }
         }
         .windowStyle(.plain)
         .defaultSize(width: 1280, height: 800)
