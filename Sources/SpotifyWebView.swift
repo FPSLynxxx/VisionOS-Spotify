@@ -109,9 +109,14 @@ final class SpotifyWebViewModel: ObservableObject {
         showSpotifyWeb || !isOnSpotifyApp || !playback.isLoggedIn
     }
 
+    private var cachedDetailTracks: [String: [SpotifyTrack]] = [:]
+
     var detailTracks: [SpotifyTrack] {
-        guard let detail = libraryDetail, playback.pagePath == detail.href else { return [] }
-        return playback.tracks
+        guard let detail = libraryDetail else { return [] }
+        if playback.pagePath == detail.href, !playback.tracks.isEmpty {
+            return playback.tracks
+        }
+        return cachedDetailTracks[detail.href] ?? []
     }
 
     /// Songs of the current playlist/album, shown on the immersive ring.
@@ -317,6 +322,9 @@ final class SpotifyWebViewModel: ObservableObject {
                 if self.playback != state {
                     self.playback = state
                 }
+                if !state.pagePath.isEmpty, !state.tracks.isEmpty {
+                    self.cachedDetailTracks[state.pagePath] = state.tracks
+                }
                 self.ingestCoverflow(state.coverflowItems)
                 self.updateRingContext(from: state)
                 if let image {
@@ -355,6 +363,10 @@ final class SpotifyWebViewModel: ObservableObject {
         }
         pathMonitor.start(queue: DispatchQueue(label: "com.local.visionspotify.network"))
         applyAudioSpatialMode()
+    }
+
+    deinit {
+        pathMonitor.cancel()
     }
 
     func setAudioSpatialMode(_ mode: AudioSpatialMode) {
@@ -478,6 +490,7 @@ final class SpotifyWebViewModel: ObservableObject {
             applyVisualModes()
         }
         isSearchMode = false
+        activeArtistHref = nil
         withAnimation(.easeOut(duration: 0.2)) {
             isCoverflowMode.toggle()
         }
@@ -591,6 +604,7 @@ final class SpotifyWebViewModel: ObservableObject {
         withAnimation(.easeOut(duration: 0.16)) {
             showSpotifyWeb = false
             isCoverflowMode = false
+            activeArtistHref = nil
             isSearchMode = true
         }
         activeTab = .search
@@ -623,6 +637,7 @@ final class SpotifyWebViewModel: ObservableObject {
                 isSearchMode = false
                 isLyricsMode = false
                 isCoverflowMode = false
+                activeArtistHref = nil
             }
         }
     }
@@ -781,6 +796,7 @@ final class SpotifyWebViewModel: ObservableObject {
             isLyricsMode = false
             isCoverflowMode = false
             isSearchMode = false
+            activeArtistHref = nil
         }
         if !nextMini {
             isKaraokeMode = false
@@ -920,6 +936,9 @@ final class SpotifyWebViewModel: ObservableObject {
                 self.isLyricsMode = false
                 self.isKaraokeMode = false
                 self.isSearchMode = false
+                self.activeArtistHref = nil
+                self.cachedDetailTracks.removeAll()
+                self.setSleepTimer(minutes: nil)
                 self.searchQuery = ""
                 self.showSpotifyWeb = true
                 if self.isMiniPlayer {

@@ -466,120 +466,124 @@ private struct ImmersiveControls: View {
             }
             .padding(.horizontal, 8)
 
-            // Feature Toggles + 360° Visualizer Cycle (Dome → Aurora → Galaxy → Off) + Ring Mode + Sleep Timer
-            HStack(spacing: 8) {
-                Toggle(isOn: $model.immersiveShowsRing) { Label("Ring", systemImage: "circle.dashed") }
-                if model.immersiveShowsRing {
+            // Two clean toggle rows so pills never wrap or clip on the 600pt floating panel
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    Toggle(isOn: $model.immersiveShowsRing) { Label("Ring", systemImage: "circle.dashed") }
+                    if model.immersiveShowsRing {
+                        Button {
+                            model.immersiveRingMode = model.immersiveRingMode == .tracks ? .playlists : .tracks
+                        } label: {
+                            Label(
+                                model.immersiveRingMode == .tracks ? "Tracks" : "Mixes",
+                                systemImage: model.immersiveRingMode == .tracks ? "music.note.list" : "square.stack.fill"
+                            )
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                            .background(Capsule().fill(Color.white.opacity(0.14)))
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                        .help("Switch 3D Ring between Current Tracks and Your Mixes/Playlists")
+                    }
+                    Toggle(isOn: $model.immersiveShowsStage) { Label("Stage", systemImage: "opticaldisc") }
+                    Toggle(isOn: $model.immersiveShowsLyrics) { Label("Lyrics", systemImage: "quote.bubble") }
                     Button {
-                        model.immersiveRingMode = model.immersiveRingMode == .tracks ? .playlists : .tracks
+                        if !model.immersiveShowsVisualizer {
+                            model.immersiveShowsVisualizer = true
+                            model.immersiveVisualizerMode = .dome
+                        } else if model.immersiveVisualizerMode == .galaxy {
+                            model.immersiveShowsVisualizer = false
+                        } else {
+                            model.immersiveVisualizerMode = model.immersiveVisualizerMode.next
+                        }
                     } label: {
                         Label(
-                            model.immersiveRingMode == .tracks ? "Tracks" : "Mixes",
-                            systemImage: model.immersiveRingMode == .tracks ? "music.note.list" : "square.stack.fill"
+                            model.immersiveShowsVisualizer ? model.immersiveVisualizerMode.label : "Viz Off",
+                            systemImage: model.immersiveShowsVisualizer ? model.immersiveVisualizerMode.icon : "sparkles"
                         )
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .frame(height: 36)
-                        .background(Capsule().fill(Color.white.opacity(0.14)))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(model.immersiveShowsVisualizer ? Color.black : Color.white.opacity(0.75))
+                        .padding(.horizontal, 14)
+                        .frame(height: 38)
+                        .background(Capsule().fill(model.immersiveShowsVisualizer ? spotifyGreen : Color.white.opacity(0.12)))
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
-                    .help("Switch 3D Ring between Current Tracks and Your Mixes/Playlists")
+                    .help("Cycle 360° Visualizer: Dome → Aurora → Galaxy → Off")
                 }
-                Toggle(isOn: $model.immersiveShowsStage) { Label("Stage", systemImage: "opticaldisc") }
-                Toggle(isOn: $model.immersiveShowsLyrics) { Label("Lyrics", systemImage: "quote.bubble") }
-                Button {
-                    if !model.immersiveShowsVisualizer {
-                        model.immersiveShowsVisualizer = true
-                        model.immersiveVisualizerMode = .dome
-                    } else if model.immersiveVisualizerMode == .galaxy {
-                        model.immersiveShowsVisualizer = false
-                    } else {
-                        model.immersiveVisualizerMode = model.immersiveVisualizerMode.next
-                    }
-                } label: {
-                    Label(
-                        model.immersiveShowsVisualizer ? model.immersiveVisualizerMode.label : "Viz Off",
-                        systemImage: model.immersiveShowsVisualizer ? model.immersiveVisualizerMode.icon : "sparkles"
-                    )
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(model.immersiveShowsVisualizer ? Color.black : Color.white.opacity(0.75))
-                    .padding(.horizontal, 14)
-                    .frame(height: 40)
-                    .background(Capsule().fill(model.immersiveShowsVisualizer ? spotifyGreen : Color.white.opacity(0.12)))
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .help("Cycle 360° Visualizer: Dome → Aurora → Galaxy → Off")
 
-                Button {
-                    let all = SpotifyWebViewModel.AudioSpatialMode.allCases
-                    let idx = all.firstIndex(of: model.audioSpatialMode) ?? 0
-                    model.setAudioSpatialMode(all[(idx + 1) % all.count])
-                } label: {
-                    Label(model.audioSpatialMode.label, systemImage: model.audioSpatialMode.icon)
+                HStack(spacing: 8) {
+                    Button {
+                        let all = SpotifyWebViewModel.AudioSpatialMode.allCases
+                        let idx = all.firstIndex(of: model.audioSpatialMode) ?? 0
+                        model.setAudioSpatialMode(all[(idx + 1) % all.count])
+                    } label: {
+                        Label(model.audioSpatialMode.label, systemImage: model.audioSpatialMode.icon)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                            .background(Capsule().fill(Color.white.opacity(0.14)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Audio Mode: Spatial → Stereo → Window")
+
+                    Button {
+                        model.toggleImmersiveLiveAudio()
+                    } label: {
+                        Label(
+                            model.immersiveLiveAudio ? "Live Mic" : "Mic Off",
+                            systemImage: model.immersiveLiveAudio ? "mic.fill" : "mic.slash"
+                        )
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
+                        .foregroundStyle(model.immersiveLiveAudio ? Color.black : Color.white.opacity(0.78))
+                        .padding(.horizontal, 12)
                         .frame(height: 36)
-                        .background(Capsule().fill(Color.white.opacity(0.14)))
+                        .background(Capsule().fill(model.immersiveLiveAudio ? spotifyGreen : Color.white.opacity(0.12)))
                         .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .help("Audio Mode: Spatial → Stereo → Window")
-
-                Button {
-                    model.toggleImmersiveLiveAudio()
-                } label: {
-                    Label(
-                        model.immersiveLiveAudio ? "Live Mic" : "Mic Off",
-                        systemImage: model.immersiveLiveAudio ? "mic.fill" : "mic.slash"
-                    )
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(model.immersiveLiveAudio ? Color.black : Color.white.opacity(0.78))
-                    .padding(.horizontal, 10)
-                    .frame(height: 36)
-                    .background(Capsule().fill(model.immersiveLiveAudio ? spotifyGreen : Color.white.opacity(0.12)))
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .help("Live Acoustic FFT Audio Reactivity (best with Vision Pro built-in speakers)")
-
-                Button {
-                    let next: Int?
-                    if let mins = model.sleepTimerRemainingMinutes {
-                        if mins <= 15 { next = 30 }
-                        else if mins <= 30 { next = 60 }
-                        else { next = nil }
-                    } else {
-                        next = 15
                     }
-                    model.setSleepTimer(minutes: next)
-                } label: {
-                    Label(
-                        model.sleepTimerRemainingMinutes.map { "\($0)m" } ?? "Sleep",
-                        systemImage: "moon.zzz.fill"
-                    )
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(model.sleepTimerRemainingMinutes != nil ? Color.black : Color.white.opacity(0.78))
-                    .padding(.horizontal, 10)
-                    .frame(height: 36)
-                    .background(Capsule().fill(model.sleepTimerRemainingMinutes != nil ? spotifyGreen : Color.white.opacity(0.12)))
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .hoverEffect(.highlight)
-                .help("Sleep Timer: Off → 15m → 30m → 60m")
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Live Acoustic FFT Audio Reactivity (best with Vision Pro built-in speakers)")
 
-                Toggle(isOn: $model.immersiveShowsProfiler) {
-                    Image(systemName: "gauge.with.dots.needle.33percent")
+                    Button {
+                        let next: Int?
+                        if let mins = model.sleepTimerRemainingMinutes {
+                            if mins <= 15 { next = 30 }
+                            else if mins <= 30 { next = 60 }
+                            else { next = nil }
+                        } else {
+                            next = 15
+                        }
+                        model.setSleepTimer(minutes: next)
+                    } label: {
+                        Label(
+                            model.sleepTimerRemainingMinutes.map { "\($0)m" } ?? "Sleep",
+                            systemImage: "moon.zzz.fill"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(model.sleepTimerRemainingMinutes != nil ? Color.black : Color.white.opacity(0.78))
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .background(Capsule().fill(model.sleepTimerRemainingMinutes != nil ? spotifyGreen : Color.white.opacity(0.12)))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Sleep Timer: Off → 15m → 30m → 60m")
+
+                    Toggle(isOn: $model.immersiveShowsProfiler) {
+                        Image(systemName: "gauge.with.dots.needle.33percent")
+                    }
+                    .help("Performance Profiler")
                 }
-                .help("Performance Profiler")
             }
             .toggleStyle(.button)
             .tint(spotifyGreen)

@@ -2,11 +2,21 @@ import SwiftUI
 
 struct MiniPlayerView: View {
     @ObservedObject var model: SpotifyWebViewModel
+    var isDetachedWindow: Bool = false
     @Environment(\.openImmersiveSpace) private var openImmersiveSpace
     @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
+    @Environment(\.dismissWindow) private var dismissWindow
 
     @State private var draggingVolume: Double?
     private let spotifyGreen = Color(red: 0.114, green: 0.725, blue: 0.329)
+
+    private func closeOrExpand() {
+        if isDetachedWindow {
+            dismissWindow(id: SpotifyWebViewModel.floatingMiniWindowID)
+        } else {
+            model.toggleMiniPlayer()
+        }
+    }
 
     private var displayedVolume: Double {
         draggingVolume ?? model.playback.volume
@@ -149,7 +159,7 @@ struct MiniPlayerView: View {
                 .help(model.isFrameless ? "Show Glass Background (⌘B)" : "Remove Background — Elements Only (⌘B)")
 
                 Button {
-                    model.toggleMiniPlayer()
+                    closeOrExpand()
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 14, weight: .semibold))
@@ -208,7 +218,7 @@ struct MiniPlayerView: View {
 
                 HStack(spacing: 4) {
                     Button {
-                        model.toggleMiniPlayer()
+                        closeOrExpand()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 18, weight: .medium))

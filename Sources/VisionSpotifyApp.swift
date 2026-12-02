@@ -31,7 +31,7 @@ struct VisionSpotifyApp: App {
 
         // Detached Multi-Window Floating Mini Player (pin anywhere in your room)
         WindowGroup(id: SpotifyWebViewModel.floatingMiniWindowID) {
-            MiniPlayerView(model: model)
+            MiniPlayerView(model: model, isDetachedWindow: true)
         }
         .windowStyle(.plain)
         .defaultSize(width: 540, height: 640)
