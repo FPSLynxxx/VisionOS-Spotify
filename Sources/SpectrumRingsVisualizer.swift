@@ -232,28 +232,43 @@ final class SpectrumRingsVisualizer {
 
     // MARK: - Frame Update
 
-    func update(deltaTime: Float, isPlaying: Bool) {
+    func update(deltaTime: Float, isPlaying: Bool, audio: AudioLevels? = nil) {
         let dt = min(deltaTime, 1.0 / 20.0)
         time += dt
 
+        let liveAudio = (audio?.isActive == true) ? audio : nil
         var triggeredBeat = false
-        if isPlaying {
-            beatClock += dt
-            if beatClock >= Self.beatInterval {
-                beatClock -= Self.beatInterval
-                beatEnvelope = 1
+
+        if let liveAudio {
+            if liveAudio.beatTriggered {
+                beatEnvelope = 1.0
                 triggeredBeat = true
+            } else {
+                beatEnvelope = max(liveAudio.bass, beatEnvelope * exp(-7 * dt))
             }
+        } else {
+            if isPlaying {
+                beatClock += dt
+                if beatClock >= Self.beatInterval {
+                    beatClock -= Self.beatInterval
+                    beatEnvelope = 1
+                    triggeredBeat = true
+                }
+            }
+            beatEnvelope *= exp(-6 * dt)
         }
-        beatEnvelope *= exp(-6 * dt)
 
         updateSharedPaletteHues(dt: dt)
 
+        let bass = liveAudio?.bass ?? beatEnvelope
+        let mid = liveAudio?.mid ?? (isPlaying ? 0.5 + 0.3 * beatEnvelope : 0.15)
+        let high = liveAudio?.high ?? (isPlaying ? 0.4 + 0.3 * beatEnvelope : 0.1)
+
         if auroraRoot.isEnabled {
-            writeAuroraVertices(isPlaying: isPlaying)
+            writeAuroraVertices(isPlaying: isPlaying, mid: mid, high: high)
         }
         if galaxyRoot.isEnabled {
-            updateGalaxy(dt: dt, isPlaying: isPlaying)
+            updateGalaxy(dt: dt, isPlaying: isPlaying, bass: bass, high: high)
         }
         if rippleRoot.isEnabled {
             updateRipples(dt: dt, triggeredBeat: triggeredBeat)
@@ -291,22 +306,22 @@ final class SpectrumRingsVisualizer {
 
     // MARK: - Aurora Cathedral
 
-    private func writeAuroraVertices(isPlaying: Bool) {
-        let energy: Float = isPlaying ? (1.0 + 0.35 * beatEnvelope) : 0.35
+    private func writeAuroraVertices(isPlaying: Bool, mid: Float = 0.5, high: Float = 0.4) {
+        let energy: Float = isPlaying ? (0.72 + 0.85 * mid + 0.35 * high) : 0.35
         let segs = Self.auroraSegments
         for ribbon in auroraRibbons {
             ribbon.mesh.withUnsafeMutableBytes(bufferIndex: 0) { raw in
                 let vertices = raw.bindMemory(to: Vertex.self)
                 for s in 0...segs {
                     let frac = Float(s) / Float(segs)
-                    let angle = frac * 2 * .pi + time * ribbon.speed * (isPlaying ? 0.25 : 0.08)
+                    let angle = frac * 2 * .pi + time * ribbon.speed * (isPlaying ? (0.18 + 0.22 * high) : 0.08)
                     let ca = cos(angle), sa = sin(angle)
                     let n1 = noise.noise3D(ca * 1.4 + ribbon.phase, sa * 1.4, time * 0.22 + ribbon.phase)
                     let n2 = noise.noise3D(ca * 2.6, sa * 2.6 + ribbon.phase, time * 0.35)
 
                     let r = ribbon.radius + n1 * 0.85
                     let bottomY = ribbon.baseY + n1 * 0.45 * energy
-                    let topY = bottomY + ribbon.height * (0.75 + 0.55 * abs(n2)) * energy
+                    let topY = bottomY + ribbon.height * (0.70 + 0.65 * abs(n2)) * energy
                     let x = sa * r
                     let z = -ca * r
                     let inward = SIMD3<Float>(-sa, -0.25, ca)
@@ -320,9 +335,9 @@ final class SpectrumRingsVisualizer {
 
     // MARK: - Curl-Noise Galaxy
 
-    private func updateGalaxy(dt: Float, isPlaying: Bool) {
-        let speed: Float = isPlaying ? (0.55 + 0.85 * beatEnvelope) : 0.16
-        let bloom: Float = isPlaying ? (1.0 + 0.28 * beatEnvelope) : 0.85
+    private func updateGalaxy(dt: Float, isPlaying: Bool, bass: Float = 0.5, high: Float = 0.4) {
+        let speed: Float = isPlaying ? (0.40 + 1.35 * bass) : 0.16
+        let bloom: Float = isPlaying ? (0.90 + 0.55 * bass + 0.25 * high) : 0.85
         let t = time * 0.28
 
         for i in 0..<galaxyPositions.count {

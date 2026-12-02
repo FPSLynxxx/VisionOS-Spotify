@@ -116,9 +116,62 @@ final class SpotifyWebViewModel: ObservableObject {
     @Published var immersiveShowsLyrics = UserDefaults.standard.object(forKey: DefaultsKey.immersiveLyrics) as? Bool ?? false {
         didSet {
             UserDefaults.standard.set(immersiveShowsLyrics, forKey: DefaultsKey.immersiveLyrics)
-            if immersiveShowsLyrics && isImmersiveOpen && playback.hasLyrics && webView?.url?.path != "/lyrics" {
-                mediaBridge.clickLyricsButton()
+            if immersiveShowsLyrics {
+                ensureImmersiveLyricsLoaded()
             }
+        }
+    }
+
+    enum ImmersiveRingMode: String {
+        case tracks
+        case playlists
+    }
+
+    @Published var immersiveRingMode: ImmersiveRingMode = .tracks
+    @Published var immersiveLiveAudio = false
+    @Published var sleepTimerRemainingMinutes: Int?
+
+    func toggleImmersiveLiveAudio() {
+        if immersiveLiveAudio {
+            AudioReactor.shared.stop()
+            immersiveLiveAudio = false
+        } else {
+            Task { @MainActor in
+                let started = await AudioReactor.shared.start()
+                self.immersiveLiveAudio = started
+            }
+        }
+    }
+    private var sleepTimerTask: Task<Void, Never>?
+
+    /// Auto-pauses playback after `minutes` (pass `nil` to cancel).
+    func setSleepTimer(minutes: Int?) {
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+        sleepTimerRemainingMinutes = minutes
+        guard let minutes, minutes > 0 else { return }
+        sleepTimerTask = Task { @MainActor [weak self] in
+            var remaining = minutes
+            while remaining > 0 {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled, let self else { return }
+                remaining -= 1
+                self.sleepTimerRemainingMinutes = remaining > 0 ? remaining : nil
+            }
+            guard !Task.isCancelled, let self else { return }
+            if self.isPlaying {
+                self.mediaBridge.togglePlayPause()
+            }
+            self.sleepTimerTask = nil
+        }
+    }
+
+    /// Ensures the hidden Spotify page opens `/lyrics` so synced lines populate in Immersive mode
+    /// without interrupting an active tracklist scroll collection.
+    func ensureImmersiveLyricsLoaded() {
+        guard isImmersiveOpen, immersiveShowsLyrics, !playback.isCollectingTracks else { return }
+        if webView?.url?.path != "/lyrics" {
+            mediaBridge.clickLyricsButton()
         }
     }
     @Published var immersiveVisualizerMode: SpectrumRingsVisualizer.Mode = {
@@ -456,6 +509,11 @@ final class SpotifyWebViewModel: ObservableObject {
                 fallbackArtworkURL: contextArtwork.isEmpty ? state.artworkURL : contextArtwork
             )
             if context != ringContext { ringContext = context }
+            // Once ring track collection finishes, open /lyrics if immersive lyrics are toggled on.
+            if isImmersiveOpen, immersiveShowsLyrics, !state.isCollectingTracks,
+               state.hasLyrics, state.lyricsLines.isEmpty, webView?.url?.path != "/lyrics" {
+                mediaBridge.clickLyricsButton()
+            }
         } else if isImmersiveOpen, ringContext?.path != path, ringCollectRequested != path,
                   !state.contextIsGuess || ringContext == nil {
             // A guessed album changes with every song; only use it when the ring has nothing yet,

@@ -158,11 +158,7 @@ struct CoverflowView: View {
         let isCenter = absDelta < 0.5
 
         return VStack(spacing: 12) {
-            AsyncImage(url: URL(string: item.artworkURL)) { image in
-                image
-                    .resizable()
-                    .aspectRatio(1, contentMode: .fill)
-            } placeholder: {
+            CachedAsyncImage(urlString: item.artworkURL) {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(.white.opacity(0.1))
             }

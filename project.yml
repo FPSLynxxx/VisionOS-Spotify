@@ -19,6 +19,7 @@ targets:
       properties:
         CFBundleDisplayName: VisionSpotify
         CFBundleShortVersionString: "1.0.0"
+        NSMicrophoneUsageDescription: "Used optionally in Immersive mode so the 3D 360 visualizer reacts in real time to your music."
         UIBackgroundModes: [audio]
         UIApplicationSceneManifest:
           UIApplicationPreferredDefaultSceneSessionRole: UIWindowSceneSessionRoleApplication

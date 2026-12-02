@@ -293,6 +293,18 @@ struct ContentView: View {
                                         systemImage: model.playback.isLiked ? "checkmark.circle.fill" : "plus.circle"
                                     )
                                 }
+
+                                Menu {
+                                    Button("Off") { model.setSleepTimer(minutes: nil) }
+                                    Button("15 Minutes") { model.setSleepTimer(minutes: 15) }
+                                    Button("30 Minutes") { model.setSleepTimer(minutes: 30) }
+                                    Button("60 Minutes") { model.setSleepTimer(minutes: 60) }
+                                } label: {
+                                    Label(
+                                        model.sleepTimerRemainingMinutes.map { "Sleep Timer (\($0)m)" } ?? "Sleep Timer",
+                                        systemImage: "moon.zzz.fill"
+                                    )
+                                }
                             }
 
                             Section("Eye-Tracking Zoom (\(model.zoomPercentageText))") {

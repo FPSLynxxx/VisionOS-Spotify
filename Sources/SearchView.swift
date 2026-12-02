@@ -333,10 +333,8 @@ struct SearchView: View {
                 endPoint: .bottomTrailing
             ))
             .overlay {
-                if !url.isEmpty, let imageURL = URL(string: url) {
-                    AsyncImage(url: imageURL) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
+                if !url.isEmpty {
+                    CachedAsyncImage(urlString: url) {
                         Color.clear
                     }
                 }

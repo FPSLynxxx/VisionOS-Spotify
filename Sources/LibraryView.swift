@@ -426,10 +426,8 @@ struct LibraryView: View {
                 }
             }
             .overlay {
-                if let url, !url.isEmpty, let imageURL = URL(string: url) {
-                    AsyncImage(url: imageURL) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
+                if let url, !url.isEmpty {
+                    CachedAsyncImage(urlString: url) {
                         Color.clear
                     }
                 }

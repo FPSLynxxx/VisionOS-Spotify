@@ -19,7 +19,7 @@ struct ImmersiveView: View {
 
     private enum DragMode { case undecided, spin, grab, movePanel }
 
-    private static let ringItemLimit = 40
+    private static let ringItemLimit = 60
 
     var body: some View {
         RealityView { content, attachments in
@@ -32,6 +32,9 @@ struct ImmersiveView: View {
             }
             if let lyrics = attachments.entity(for: "lyrics") {
                 scene.attachStageLyrics(lyrics)
+            }
+            if let stageTitle = attachments.entity(for: "stageTitle") {
+                scene.attachStageTitle(stageTitle)
             }
             updateSubscription = content.subscribe(to: SceneEvents.Update.self) { event in
                 MainActor.assumeIsolated {
@@ -60,6 +63,11 @@ struct ImmersiveView: View {
             Attachment(id: "lyrics") {
                 if model.immersiveShowsLyrics {
                     ImmersiveLyricsView(model: model)
+                }
+            }
+            Attachment(id: "stageTitle") {
+                if model.immersiveShowsStage {
+                    ImmersiveStageTitleView(model: model)
                 }
             }
         }
@@ -141,12 +149,17 @@ struct ImmersiveView: View {
             if model.immersiveShowsProfiler {
                 PerfMonitor.shared.startMainThreadWatchdog()
             }
-            scene.updateRing(entries: Self.ringEntries(model.ringContext))
+            scene.updateRing(entries: currentRingEntries())
             scene.focusSong(title: model.playback.title)
             scene.updateArtwork(model.artworkImage)
+            model.ensureImmersiveLyricsLoaded()
         }
         .onDisappear {
             model.isImmersiveOpen = false
+            if model.immersiveLiveAudio {
+                AudioReactor.shared.stop()
+                model.immersiveLiveAudio = false
+            }
             PerfMonitor.shared.stopMainThreadWatchdog()
             updateSubscription?.cancel()
             updateSubscription = nil
@@ -158,11 +171,22 @@ struct ImmersiveView: View {
                 PerfMonitor.shared.stopMainThreadWatchdog()
             }
         }
-        .onChange(of: model.ringContext) { _, context in
-            scene.updateRing(entries: Self.ringEntries(context))
+        .onChange(of: model.ringContext) { _, _ in
+            if model.immersiveRingMode == .tracks {
+                scene.updateRing(entries: currentRingEntries())
+            }
+        }
+        .onChange(of: model.immersiveRingMode) { _, _ in
+            scene.updateRing(entries: currentRingEntries())
+        }
+        .onChange(of: model.cachedCoverflowItems) { _, _ in
+            if model.immersiveRingMode == .playlists {
+                scene.updateRing(entries: currentRingEntries())
+            }
         }
         .onChange(of: model.playback.title) { _, title in
             scene.focusSong(title: title)
+            model.ensureImmersiveLyricsLoaded()
         }
         .onChange(of: model.artworkImage) { _, image in
             scene.updateArtwork(image)
@@ -200,7 +224,28 @@ struct ImmersiveView: View {
         }
     }
 
+    private func currentRingEntries() -> [ImmersiveScene.RingEntry] {
+        if model.immersiveRingMode == .playlists {
+            return model.cachedCoverflowItems.prefix(Self.ringItemLimit).map { item in
+                ImmersiveScene.RingEntry(
+                    key: "playlist::\(item.href)",
+                    title: item.title,
+                    artworkURL: item.artworkURL,
+                    badge: nil
+                )
+            }
+        }
+        return Self.ringEntries(model.ringContext)
+    }
+
     private func playRingKey(_ key: String) {
+        if key.hasPrefix("playlist::") {
+            let href = String(key.dropFirst("playlist::".count))
+            guard let item = model.cachedCoverflowItems.first(where: { $0.href == href }) else { return }
+            model.play(item)
+            model.immersiveRingMode = .tracks
+            return
+        }
         guard let context = model.ringContext,
               let track = context.tracks.first(where: { Self.ringKey(context, $0) == key }) else { return }
         model.playRingTrack(track)
@@ -221,6 +266,30 @@ struct ImmersiveView: View {
                 badge: track.artworkURL.isEmpty ? String(max(track.rowIndex - 1, 1)) : nil
             )
         }
+    }
+}
+
+/// Clean transparent Track Title + Artist floating just beneath the giant 3D vinyl stage.
+private struct ImmersiveStageTitleView: View {
+    @ObservedObject var model: SpotifyWebViewModel
+
+    var body: some View {
+        VStack(spacing: 4) {
+            if !model.playback.title.isEmpty {
+                Text(model.playback.title)
+                    .font(.system(size: 32, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                    .shadow(color: .black.opacity(0.68), radius: 12, y: 3)
+                Text(model.playback.artist)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.72))
+                    .lineLimit(1)
+                    .shadow(color: .black.opacity(0.6), radius: 10, y: 2)
+            }
+        }
+        .frame(width: 900, height: 90)
+        .background(Color.clear)
     }
 }
 
@@ -390,9 +459,28 @@ private struct ImmersiveControls: View {
             }
             .padding(.horizontal, 8)
 
-            // Feature Toggles + 360° Visualizer Cycle (Dome → Aurora → Galaxy → Off)
+            // Feature Toggles + 360° Visualizer Cycle (Dome → Aurora → Galaxy → Off) + Ring Mode + Sleep Timer
             HStack(spacing: 8) {
                 Toggle(isOn: $model.immersiveShowsRing) { Label("Ring", systemImage: "circle.dashed") }
+                if model.immersiveShowsRing {
+                    Button {
+                        model.immersiveRingMode = model.immersiveRingMode == .tracks ? .playlists : .tracks
+                    } label: {
+                        Label(
+                            model.immersiveRingMode == .tracks ? "Tracks" : "Mixes",
+                            systemImage: model.immersiveRingMode == .tracks ? "music.note.list" : "square.stack.fill"
+                        )
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .frame(height: 36)
+                        .background(Capsule().fill(Color.white.opacity(0.14)))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Switch 3D Ring between Current Tracks and Your Mixes/Playlists")
+                }
                 Toggle(isOn: $model.immersiveShowsStage) { Label("Stage", systemImage: "opticaldisc") }
                 Toggle(isOn: $model.immersiveShowsLyrics) { Label("Lyrics", systemImage: "quote.bubble") }
                 Button {
@@ -419,6 +507,49 @@ private struct ImmersiveControls: View {
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
                 .help("Cycle 360° Visualizer: Dome → Aurora → Galaxy → Off")
+
+                Button {
+                    model.toggleImmersiveLiveAudio()
+                } label: {
+                    Label(
+                        model.immersiveLiveAudio ? "Live Mic" : "Mic Off",
+                        systemImage: model.immersiveLiveAudio ? "mic.fill" : "mic.slash"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(model.immersiveLiveAudio ? Color.black : Color.white.opacity(0.78))
+                    .padding(.horizontal, 10)
+                    .frame(height: 36)
+                    .background(Capsule().fill(model.immersiveLiveAudio ? spotifyGreen : Color.white.opacity(0.12)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .help("Live Acoustic FFT Audio Reactivity (best with Vision Pro built-in speakers)")
+
+                Button {
+                    let next: Int? = switch model.sleepTimerRemainingMinutes {
+                    case nil: 15
+                    case 1...15: 30
+                    case 16...30: 60
+                    default: nil
+                    }
+                    model.setSleepTimer(minutes: next)
+                } label: {
+                    Label(
+                        model.sleepTimerRemainingMinutes.map { "\($0)m" } ?? "Sleep",
+                        systemImage: "moon.zzz.fill"
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(model.sleepTimerRemainingMinutes != nil ? Color.black : Color.white.opacity(0.78))
+                    .padding(.horizontal, 10)
+                    .frame(height: 36)
+                    .background(Capsule().fill(model.sleepTimerRemainingMinutes != nil ? spotifyGreen : Color.white.opacity(0.12)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .help("Sleep Timer: Off → 15m → 30m → 60m")
+
                 Toggle(isOn: $model.immersiveShowsProfiler) {
                     Image(systemName: "gauge.with.dots.needle.33percent")
                 }
@@ -537,6 +668,8 @@ final class ImmersiveScene {
     private let vinylRoot = Entity()
     private let vinylLabel: ModelEntity
     private let lyricsAnchor = Entity()
+    private let stageTitleAnchor = Entity()
+    private let starDome = Entity()
     private let floorGlow: ModelEntity
     private let visualizerAnchor = Entity()
 
@@ -733,12 +866,17 @@ final class ImmersiveScene {
 
         skyRoot.addChild(skyCurrent)
         skyRoot.addChild(skyNext)
+        if let stars = Self.makeStarDomeEntity() {
+            starDome.addChild(stars)
+            skyRoot.addChild(starDome)
+        }
         root.addChild(skyRoot)
 
         root.addChild(floorGlow)
         root.addChild(ringRoot)
         root.addChild(stage)
         root.addChild(lyricsAnchor)
+        root.addChild(stageTitleAnchor)
         layout(eyeHeight: eyeHeight)
 
         // Rings are centred on the user at floor level.
@@ -767,9 +905,15 @@ final class ImmersiveScene {
         panelRoot.addChild(entity)
     }
 
-    /// Floating spatial lyrics attachment positioned cleanly to the left of the stage cover.
+    /// Floating spatial lyrics attachment positioned directly above the stage cover.
     func attachStageLyrics(_ entity: Entity) {
         lyricsAnchor.addChild(entity)
+        layout(eyeHeight: eyeHeight)
+    }
+
+    /// Transparent Track Title + Artist floating just beneath the giant 3D vinyl cover.
+    func attachStageTitle(_ entity: Entity) {
+        stageTitleAnchor.addChild(entity)
         layout(eyeHeight: eyeHeight)
     }
 
@@ -788,6 +932,10 @@ final class ImmersiveScene {
         // Large transparent lyrics float directly above the stage cover, centered and facing the user.
         lyricsAnchor.position = [0, eyeHeight + 0.12 + stageSize + 0.24, -ringRadius + 0.08]
         lyricsAnchor.orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
+
+        // Clean transparent title + artist just under the stage sleeve.
+        stageTitleAnchor.position = [0, eyeHeight + 0.06, -ringRadius + 0.06]
+        stageTitleAnchor.orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
     }
 
     // MARK: Movable player panel
@@ -821,6 +969,7 @@ final class ImmersiveScene {
     func setVisible(ring: Bool, stage showStage: Bool, visualizer showVisualizer: Bool, lyrics showLyrics: Bool, visualizerMode: SpectrumRingsVisualizer.Mode) {
         ringRoot.isEnabled = ring
         stage.isEnabled = showStage
+        stageTitleAnchor.isEnabled = showStage
         visualizerAnchor.isEnabled = showVisualizer
         lyricsAnchor.isEnabled = showLyrics
         visualizer?.mode = visualizerMode
@@ -834,9 +983,11 @@ final class ImmersiveScene {
             log("Immersive frame loop running (visualizer enabled: \(visualizerAnchor.isEnabled))")
         }
         if visualizerAnchor.isEnabled, let visualizer {
-            perf.measure("particles") { visualizer.update(deltaTime: deltaTime, isPlaying: isPlaying) }
+            let levels = AudioReactor.shared.consumeLevels()
+            perf.measure("particles") { visualizer.update(deltaTime: deltaTime, isPlaying: isPlaying, audio: levels) }
         }
         time += deltaTime
+        starDome.orientation = simd_quatf(angle: time * 0.008, axis: [0, 1, 0])
 
         // Levitating 3D vinyl stage animation + silky artwork crossfade
         if stage.isEnabled {
@@ -1314,6 +1465,58 @@ final class ImmersiveScene {
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             )?.makeImage()
         }
+    }
+
+    /// Lightweight 360-star overhead zenith dome (single static LowLevelMesh, near-zero GPU cost).
+    private static func makeStarDomeEntity() -> ModelEntity? {
+        struct StarVertex { var position: SIMD3<Float>; var normal: SIMD3<Float> }
+        let starCount = 360
+        let tetra: [SIMD3<Float>] = [
+            SIMD3(1, 1, 1), SIMD3(-1, -1, 1), SIMD3(-1, 1, -1), SIMD3(1, -1, -1)
+        ].map { simd_normalize($0) }
+        let tetraIdx: [UInt32] = [0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2]
+
+        var desc = LowLevelMesh.Descriptor()
+        desc.vertexAttributes = [
+            .init(semantic: .position, format: .float3, offset: MemoryLayout<StarVertex>.offset(of: \.position)!),
+            .init(semantic: .normal, format: .float3, offset: MemoryLayout<StarVertex>.offset(of: \.normal)!)
+        ]
+        desc.vertexLayouts = [.init(bufferIndex: 0, bufferStride: MemoryLayout<StarVertex>.stride)]
+        desc.vertexCapacity = starCount * tetra.count
+        desc.indexCapacity = starCount * tetraIdx.count
+        desc.indexType = .uint32
+
+        guard let mesh = try? LowLevelMesh(descriptor: desc) else { return nil }
+        mesh.withUnsafeMutableBytes(bufferIndex: 0) { raw in
+            let verts = raw.bindMemory(to: StarVertex.self)
+            for s in 0..<starCount {
+                let theta = Float.random(in: 0..<(2 * .pi))
+                let elev = Float.random(in: 0.24...1.52)
+                let r = Float.random(in: 19...26)
+                let center = SIMD3<Float>(cos(elev) * sin(theta) * r, sin(elev) * r, -cos(elev) * cos(theta) * r)
+                let size = Float.random(in: 0.035...0.085)
+                let base = s * tetra.count
+                for (k, c) in tetra.enumerated() {
+                    verts[base + k] = StarVertex(position: center + c * size, normal: c)
+                }
+            }
+        }
+        mesh.withUnsafeMutableIndices { raw in
+            let indices = raw.bindMemory(to: UInt32.self)
+            for s in 0..<starCount {
+                let vBase = UInt32(s * tetra.count)
+                let iBase = s * tetraIdx.count
+                for (k, idx) in tetraIdx.enumerated() {
+                    indices[iBase + k] = vBase + idx
+                }
+            }
+        }
+        let bounds = BoundingBox(min: SIMD3(-28, 0, -28), max: SIMD3(28, 28, 28))
+        mesh.parts.replaceAll([LowLevelMesh.Part(indexCount: starCount * tetraIdx.count, topology: .triangle, bounds: bounds)])
+        guard let resource = try? MeshResource(from: mesh) else { return nil }
+        var mat = UnlitMaterial(color: .white)
+        mat.blending = .transparent(opacity: 0.55)
+        return ModelEntity(mesh: resource, materials: [mat])
     }
 
     /// Equirectangular sky texture from a palette: three vivid colours blended around and

@@ -143,6 +143,8 @@ struct SpotifyPlaybackState: Equatable {
     var contextIsGuess: Bool = true
     /// Tracklist rows collected for `pagePath` (empty on non-tracklist pages).
     var tracks: [SpotifyTrack] = []
+    /// True while `__visionCollectTracks` is actively scrolling a virtualized playlist.
+    var isCollectingTracks: Bool = false
     /// Scraped results when the hidden page is on `/search/<query>`.
     var searchResults = SpotifySearchResults()
 
@@ -511,6 +513,7 @@ final class SpotifyMediaBridge {
             contextPath: contextPath,
             contextIsGuess: contextIsGuess,
             tracks: tracks,
+            isCollectingTracks: (dict["isCollectingTracks"] as? Bool) ?? false,
             searchResults: searchResults
         )
 
@@ -672,6 +675,24 @@ final class SpotifyMediaBridge {
         const TRACKLIST_PATH = /^\\/(playlist|album)\\/|^\\/collection\\/tracks/;
         window.__visionTrackCache = window.__visionTrackCache || {};
 
+        function upgradeArtworkURL(url) {
+            if (!url) return '';
+            // Spotify CDN: 00004851 (64px) and 00001e02 (300px) -> 0000b273 (640px HD).
+            return url
+                .replace('ab67616d00004851', 'ab67616d0000b273')
+                .replace('ab67616d00001e02', 'ab67616d0000b273');
+        }
+
+        function bestImgSrc(img) {
+            if (!img) return '';
+            const srcset = img.getAttribute('srcset');
+            if (srcset) {
+                const candidates = srcset.split(',').map(s => s.trim().split(/\\s+/)[0]).filter(u => u && u.startsWith('https://'));
+                if (candidates.length) return upgradeArtworkURL(candidates[candidates.length - 1]);
+            }
+            return upgradeArtworkURL(img.getAttribute('src') || '');
+        }
+
         function readTrackRows(path) {
             if (!TRACKLIST_PATH.test(path)) return [];
             const cache = (window.__visionTrackCache[path] = window.__visionTrackCache[path] || {});
@@ -693,18 +714,21 @@ final class SpotifyMediaBridge {
                     rowIndex, title,
                     artist: Array.from(new Set(artists)).join(', '),
                     duration,
-                    artworkURL: img ? img.getAttribute('src') : ''
+                    artworkURL: bestImgSrc(img)
                 };
             });
             return Object.values(cache).sort((a, b) => a.rowIndex - b.rowIndex);
         }
 
         function scrollerFor(el) {
+            const osViewport = document.querySelector('.Root__main-view [data-overlayscrollbars-viewport]')
+                || document.querySelector('.main-view-container__scroll-node > [data-overlayscrollbars-viewport]');
+            if (osViewport && osViewport.scrollHeight > osViewport.clientHeight + 4) return osViewport;
             for (let node = el; node && node !== document.body; node = node.parentElement) {
                 const oy = getComputedStyle(node).overflowY;
-                if ((oy === 'auto' || oy === 'scroll') && node.scrollHeight > node.clientHeight + 4) return node;
+                if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && node.scrollHeight > node.clientHeight + 4) return node;
             }
-            return null;
+            return osViewport || null;
         }
 
         function visionNavigate(path) {
@@ -777,29 +801,43 @@ final class SpotifyMediaBridge {
 
         // Scroll the (virtualized) tracklist top to bottom so every row is rendered once and cached.
         let collectToken = 0;
+        let isCollectingTracks = false;
         window.__visionCollectTracks = async function(path) {
             const token = ++collectToken;
-            visionNavigate(path);
-            const firstRow = await waitFor(() => window.location.pathname === path && document.querySelector('[data-testid="tracklist-row"]'), 10000);
-            if (!firstRow || token !== collectToken) return;
-            const scroller = scrollerFor(firstRow);
-            readTrackRows(path);
-            scheduleRead();
-            if (!scroller) return;
-            let idle = 0;
-            let lastCount = 0;
-            for (let step = 0; step < 200 && idle < 6; step++) {
-                if (token !== collectToken || window.location.pathname !== path) return;
-                scroller.scrollTop += scroller.clientHeight * 0.85;
-                await new Promise(r => setTimeout(r, 220));
-                const count = readTrackRows(path).length;
-                idle = count === lastCount ? idle + 1 : 0;
-                lastCount = count;
-                if (count >= 1000) break;
-                if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2 && idle > 1) break;
+            isCollectingTracks = true;
+            try {
+                visionNavigate(path);
+                const firstRow = await waitFor(() => window.location.pathname === path && document.querySelector('[data-testid="tracklist-row"]'), 10000);
+                if (!firstRow || token !== collectToken) return;
+                const scroller = scrollerFor(firstRow);
+                if (scroller) scroller.scrollTop = 0;
+                await new Promise(r => setTimeout(r, 120));
+                readTrackRows(path);
+                scheduleRead();
+                if (!scroller) return;
+                let idle = 0;
+                let lastCount = 0;
+                for (let step = 0; step < 240 && idle < 8; step++) {
+                    if (token !== collectToken || window.location.pathname !== path) return;
+                    // Step by 60% of viewport height (min 260px) so virtualized overscan never skips rows.
+                    const delta = Math.max(260, Math.round(scroller.clientHeight * 0.6));
+                    scroller.scrollTop += delta;
+                    await new Promise(r => setTimeout(r, 190));
+                    const count = readTrackRows(path).length;
+                    if (count > lastCount && step % 3 === 0) scheduleRead();
+                    idle = count === lastCount ? idle + 1 : 0;
+                    lastCount = count;
+                    if (count >= 1000) break;
+                    if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2 && idle > 2) break;
+                }
+                scroller.scrollTop = 0;
+                readTrackRows(path);
+            } finally {
+                if (token === collectToken) {
+                    isCollectingTracks = false;
+                    scheduleRead();
+                }
             }
-            scroller.scrollTop = 0;
-            scheduleRead();
         };
 
         window.__visionPlayContext = async function(path, shuffle) {
@@ -907,7 +945,7 @@ final class SpotifyMediaBridge {
                     rowIndex, title,
                     artist: Array.from(new Set(artists)).join(', '),
                     duration,
-                    artworkURL: img ? img.getAttribute('src') : ''
+                    artworkURL: bestImgSrc(img)
                 });
             });
 
@@ -983,7 +1021,7 @@ final class SpotifyMediaBridge {
             let artworkURL = '';
 
             if (ms && ms.artwork && ms.artwork.length > 0) {
-                artworkURL = ms.artwork[ms.artwork.length - 1].src || '';
+                artworkURL = upgradeArtworkURL(ms.artwork[ms.artwork.length - 1].src || '');
             }
 
             if (!title) {
@@ -992,7 +1030,7 @@ final class SpotifyMediaBridge {
                 const imgEl = document.querySelector('[data-testid="cover-art-image"]');
                 if (trackEl) title = trackEl.textContent || '';
                 if (artistEl) artist = artistEl.textContent || '';
-                if (imgEl) artworkURL = imgEl.getAttribute('src') || '';
+                if (imgEl) artworkURL = bestImgSrc(imgEl);
             }
 
             // "Playing from" header of the Now Playing view (verified: first playlist/album/collection
@@ -1140,7 +1178,7 @@ final class SpotifyMediaBridge {
                 isPlaying, isShuffled, repeatMode, isLiked,
                 hasLyrics, lyricsLines, activeLyricIndex, coverflowItems,
                 positionText, durationText, progress, volume,
-                userName, isLoggedIn, pagePath, tracks, searchResults
+                userName, isLoggedIn, pagePath, tracks, isCollectingTracks, searchResults
             };
             const serialized = JSON.stringify(payload);
             if (serialized === lastPayload) return;
