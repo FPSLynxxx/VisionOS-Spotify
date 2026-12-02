@@ -527,11 +527,13 @@ private struct ImmersiveControls: View {
                 .help("Live Acoustic FFT Audio Reactivity (best with Vision Pro built-in speakers)")
 
                 Button {
-                    let next: Int? = switch model.sleepTimerRemainingMinutes {
-                    case nil: 15
-                    case 1...15: 30
-                    case 16...30: 60
-                    default: nil
+                    let next: Int?
+                    if let mins = model.sleepTimerRemainingMinutes {
+                        if mins <= 15 { next = 30 }
+                        else if mins <= 30 { next = 60 }
+                        else { next = nil }
+                    } else {
+                        next = 15
                     }
                     model.setSleepTimer(minutes: next)
                 } label: {
