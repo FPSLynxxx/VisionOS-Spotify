@@ -516,6 +516,23 @@ private struct ImmersiveControls: View {
                 .help("Cycle 360° Visualizer: Dome → Aurora → Galaxy → Off")
 
                 Button {
+                    let all = SpotifyWebViewModel.AudioSpatialMode.allCases
+                    let idx = all.firstIndex(of: model.audioSpatialMode) ?? 0
+                    model.setAudioSpatialMode(all[(idx + 1) % all.count])
+                } label: {
+                    Label(model.audioSpatialMode.label, systemImage: model.audioSpatialMode.icon)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .frame(height: 36)
+                        .background(Capsule().fill(Color.white.opacity(0.14)))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .help("Audio Mode: Spatial → Stereo → Window")
+
+                Button {
                     model.toggleImmersiveLiveAudio()
                 } label: {
                     Label(

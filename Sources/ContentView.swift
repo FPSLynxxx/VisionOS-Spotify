@@ -4,8 +4,11 @@ struct ContentView: View {
     @ObservedObject var model: SpotifyWebViewModel
     @Environment(\.openImmersiveSpace) private var openImmersiveSpace
     @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
+    @Environment(\.openWindow) private var openWindow
     @State private var showClearSessionAlert = false
     @State private var showVolumePopover = false
+    @State private var showQueuePopover = false
+    @State private var showDevicePopover = false
 
     private let spotifyGreen = Color(red: 0.114, green: 0.725, blue: 0.329)
 
@@ -15,7 +18,7 @@ struct ContentView: View {
     }
 
     private var isLibraryGrid: Bool {
-        !model.showsWebSurface && !model.isCoverflowMode && !model.isLyricsMode && !model.isSearchMode && model.libraryDetail == nil
+        !model.showsWebSurface && !model.isCoverflowMode && !model.isLyricsMode && !model.isSearchMode && model.activeArtistHref == nil && model.libraryDetail == nil
     }
 
     var body: some View {
@@ -42,6 +45,9 @@ struct ContentView: View {
             } else if model.isLyricsMode {
                 LyricsView(model: model)
                     .transition(.opacity)
+            } else if model.activeArtistHref != nil && !model.showsWebSurface {
+                ArtistView(model: model)
+                    .transition(.opacity)
             } else if model.isSearchMode && !model.showsWebSurface {
                 SearchView(model: model)
                     .transition(.opacity)
@@ -51,12 +57,47 @@ struct ContentView: View {
             }
         }
         .overlay(alignment: .top) {
-            if model.isLoading && !hideWebView {
-                ProgressView()
-                    .progressViewStyle(.linear)
-                    .tint(spotifyGreen)
-                    .padding(.horizontal, 36)
-                    .padding(.top, 4)
+            VStack(spacing: 8) {
+                if model.isLoading && !hideWebView {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(spotifyGreen)
+                        .padding(.horizontal, 36)
+                        .padding(.top, 4)
+                }
+
+                // Native Offline / Auth Expiry Banner
+                if !model.isImmersiveOpen && (model.isOffline || !model.playback.isLoggedIn) {
+                    HStack(spacing: 12) {
+                        Image(systemName: model.isOffline ? "wifi.slash" : "person.crop.circle.badge.exclamationmark")
+                            .foregroundStyle(model.isOffline ? Color.orange : Color.yellow)
+                        Text(model.isOffline ? "No Internet Connection — Waiting for Wi-Fi" : "Spotify Session Signed Out")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Button {
+                            if model.isOffline {
+                                model.reload()
+                            } else {
+                                model.showSpotifyWeb = true
+                            }
+                        } label: {
+                            Text(model.isOffline ? "Retry" : "Sign In")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(spotifyGreen))
+                        }
+                        .buttonStyle(.plain)
+                        .hoverEffect(.highlight)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .glassBackgroundEffect(in: Capsule())
+                    .padding(.horizontal, 28)
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
         }
         .persistentSystemOverlays(model.isImmersiveOpen ? .hidden : .automatic)
@@ -305,6 +346,31 @@ struct ContentView: View {
                                         systemImage: "moon.zzz.fill"
                                     )
                                 }
+                                Button {
+                                    model.skipBy(seconds: -15)
+                                } label: {
+                                    Label("Skip Back 15s", systemImage: "gobackward.15")
+                                }
+
+                                Button {
+                                    model.skipBy(seconds: 15)
+                                } label: {
+                                    Label("Skip Forward 15s", systemImage: "goforward.15")
+                                }
+                            }
+
+                            Section("Spatial Multi-Window") {
+                                Button {
+                                    openWindow(id: SpotifyWebViewModel.floatingMiniWindowID)
+                                } label: {
+                                    Label("Pop Out Mini Player", systemImage: "rectangle.on.rectangle")
+                                }
+
+                                Button {
+                                    openWindow(id: SpotifyWebViewModel.floatingLyricsWindowID)
+                                } label: {
+                                    Label("Pop Out Floating Lyrics", systemImage: "quote.bubble")
+                                }
                             }
 
                             Section("Eye-Tracking Zoom (\(model.zoomPercentageText))") {
@@ -376,8 +442,8 @@ struct ContentView: View {
                     }
                 }
 
-                // Right Controls: Lyrics, Coverflow, Volume Popover (48pt targets)
-                HStack(spacing: 8) {
+                // Right Controls: Lyrics, Queue, Coverflow, Audio/Connect, Volume (48pt targets)
+                HStack(spacing: 6) {
                     Button {
                         model.toggleLyricsMode()
                     } label: {
@@ -397,6 +463,22 @@ struct ContentView: View {
                     .keyboardShortcut("l", modifiers: .command)
 
                     Button {
+                        showQueuePopover.toggle()
+                    } label: {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(showQueuePopover ? spotifyGreen : Color.white.opacity(0.9))
+                            .frame(width: 48, height: 48)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Playing Next Queue")
+                    .popover(isPresented: $showQueuePopover) {
+                        QueueView(model: model)
+                    }
+
+                    Button {
                         model.toggleCoverflow()
                     } label: {
                         Image(systemName: model.isCoverflowMode ? "rectangle.stack.fill" : "rectangle.stack")
@@ -407,6 +489,22 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
+
+                    Button {
+                        showDevicePopover.toggle()
+                    } label: {
+                        Image(systemName: "hifispeaker.2")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(showDevicePopover ? spotifyGreen : Color.white.opacity(0.9))
+                            .frame(width: 48, height: 48)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverEffect(.highlight)
+                    .help("Spatial Audio & Spotify Connect Devices")
+                    .popover(isPresented: $showDevicePopover) {
+                        DevicePickerView(model: model)
+                    }
 
                     Button {
                         showVolumePopover.toggle()

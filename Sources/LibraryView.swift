@@ -178,6 +178,9 @@ struct LibraryView: View {
                     model.play(detail, shuffle: true)
                 }
             } else {
+                pillButton("Refresh", systemImage: "arrow.clockwise", primary: false) {
+                    model.refreshLibrary()
+                }
                 pillButton("Quick Shuffle", systemImage: "shuffle", primary: true) {
                     model.quickShuffle()
                 }
@@ -358,52 +361,84 @@ struct LibraryView: View {
 
     private func trackRow(_ track: SpotifyTrack, number: Int) -> some View {
         let isCurrent = !model.playback.title.isEmpty && model.playback.title == track.title
-        return Button {
-            model.playTrack(track)
-        } label: {
-            HStack(spacing: 14) {
-                Group {
-                    if isCurrent {
-                        Image(systemName: model.isPlaying ? "speaker.wave.2.fill" : "pause.fill")
-                            .foregroundStyle(spotifyGreen)
-                    } else {
-                        Text("\(number)")
-                            .foregroundStyle(Color.white.opacity(0.55))
+        return HStack(spacing: 14) {
+            Button {
+                model.playTrack(track)
+            } label: {
+                HStack(spacing: 14) {
+                    Group {
+                        if isCurrent {
+                            Image(systemName: model.isPlaying ? "speaker.wave.2.fill" : "pause.fill")
+                                .foregroundStyle(spotifyGreen)
+                        } else {
+                            Text("\(number)")
+                                .foregroundStyle(Color.white.opacity(0.55))
+                        }
                     }
-                }
-                .font(.subheadline.monospacedDigit())
-                .frame(width: 32)
-
-                if !track.artworkURL.isEmpty {
-                    artwork(url: track.artworkURL, systemIcon: nil, cornerRadius: 6)
-                        .frame(width: 40, height: 40)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(isCurrent ? spotifyGreen : Color.white)
-                        .lineLimit(1)
-                    Text(track.artist)
-                        .font(.subheadline)
-                        .foregroundStyle(Color.white.opacity(0.62))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 12)
-                Text(track.duration)
                     .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(Color.white.opacity(0.55))
+                    .frame(width: 32)
+
+                    if !track.artworkURL.isEmpty {
+                        artwork(url: track.artworkURL, systemIcon: nil, cornerRadius: 6)
+                            .frame(width: 40, height: 40)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(track.title)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(isCurrent ? spotifyGreen : Color.white)
+                            .lineLimit(1)
+                        Text(track.artist)
+                            .font(.subheadline)
+                            .foregroundStyle(Color.white.opacity(0.62))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 12)
+                }
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 58)
-            .background {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isCurrent ? spotifyGreen.opacity(0.16) : Color.clear)
+            .buttonStyle(.plain)
+
+            if !track.artistHref.isEmpty {
+                Button {
+                    model.openArtist(href: track.artistHref)
+                } label: {
+                    Image(systemName: "person.crop.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.white.opacity(0.58))
+                        .frame(width: 36, height: 36)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .help("Open Artist")
             }
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            Button {
+                model.toggleRowLike(track)
+            } label: {
+                Image(systemName: track.isLiked ? "heart.fill" : "heart")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(track.isLiked ? spotifyGreen : Color.white.opacity(0.55))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .hoverEffect(.highlight)
+            .help(track.isLiked ? "Remove from Liked Songs" : "Add to Liked Songs")
+
+            Text(track.duration)
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(Color.white.opacity(0.55))
+                .frame(minWidth: 40, alignment: .trailing)
         }
-        .buttonStyle(.plain)
-        .hoverEffect(.highlight)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 58)
+        .background {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(isCurrent ? spotifyGreen.opacity(0.16) : Color.clear)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     // MARK: - Shared

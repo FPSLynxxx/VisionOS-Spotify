@@ -1,4 +1,6 @@
+import AVFoundation
 import Combine
+import Network
 import SwiftUI
 import UIKit
 import WebKit
@@ -32,6 +34,32 @@ final class SpotifyWebViewModel: ObservableObject {
         static let immersiveVisualizer = "VisionSpotify.immersive.visualizer"
         static let immersiveLyrics = "VisionSpotify.immersive.lyrics"
         static let immersiveVizMode = "VisionSpotify.immersive.vizMode"
+        static let audioSpatialMode = "VisionSpotify.audioSpatialMode"
+    }
+
+    static let floatingMiniWindowID = "floating-mini"
+    static let floatingLyricsWindowID = "floating-lyrics"
+
+    enum AudioSpatialMode: String, CaseIterable {
+        case spatial
+        case stereo
+        case window
+
+        var label: String {
+            switch self {
+            case .spatial: return "Spatial"
+            case .stereo: return "Stereo"
+            case .window: return "Window"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .spatial: return "waveform.and.person.filled"
+            case .stereo: return "headphones"
+            case .window: return "macwindow"
+            }
+        }
     }
 
     // Desktop macOS Safari User-Agent so Spotify serves the full web player instead of mobile prompts.
@@ -62,6 +90,16 @@ final class SpotifyWebViewModel: ObservableObject {
     /// Native SwiftUI Search view state.
     @Published var isSearchMode = false
     @Published var searchQuery = ""
+    /// Native SwiftUI Artist profile route (`/artist/<id>`).
+    @Published var activeArtistHref: String?
+    /// Live network reachability from `NWPathMonitor`.
+    @Published private(set) var isOffline = false
+    /// visionOS spatialization mode: Spatial (head-tracked large), Stereo (bypassed), or Window-anchored.
+    @Published var audioSpatialMode: AudioSpatialMode = {
+        let raw = UserDefaults.standard.string(forKey: DefaultsKey.audioSpatialMode) ?? ""
+        return AudioSpatialMode(rawValue: raw) ?? .spatial
+    }()
+    private let pathMonitor = NWPathMonitor()
     /// Show Spotify's own web page instead of native SwiftUI (OAuth sign-in or explicit globe toggle).
     @Published var showSpotifyWeb = false
     @Published private(set) var isOnSpotifyApp = true
@@ -307,6 +345,49 @@ final class SpotifyWebViewModel: ObservableObject {
         publishCounter = objectWillChange.sink { _ in
             MainActor.assumeIsolated { PerfMonitor.shared.count("model publishes") }
         }
+
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let offline = (path.status != .satisfied)
+            Task { @MainActor in
+                guard let self, self.isOffline != offline else { return }
+                self.isOffline = offline
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "com.local.visionspotify.network"))
+        applyAudioSpatialMode()
+    }
+
+    func setAudioSpatialMode(_ mode: AudioSpatialMode) {
+        audioSpatialMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: DefaultsKey.audioSpatialMode)
+        applyAudioSpatialMode()
+    }
+
+    func applyAudioSpatialMode() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            switch audioSpatialMode {
+            case .spatial:
+                try session.setIntendedSpatialExperience(
+                    .headTracked(soundStageSize: .large, anchoringStrategy: .automatic)
+                )
+            case .stereo:
+                try session.setIntendedSpatialExperience(.bypassed)
+            case .window:
+                let sceneId = webView?.window?.windowScene?.session.persistentIdentifier
+                if let sceneId {
+                    try session.setIntendedSpatialExperience(
+                        .headTracked(soundStageSize: .small, anchoringStrategy: .scene(identifier: sceneId))
+                    )
+                } else {
+                    try session.setIntendedSpatialExperience(
+                        .headTracked(soundStageSize: .small, anchoringStrategy: .automatic)
+                    )
+                }
+            }
+        } catch {
+            debugLog("Audio spatial mode error: \(error.localizedDescription)")
+        }
     }
 
     var isPlaying: Bool {
@@ -431,9 +512,70 @@ final class SpotifyWebViewModel: ObservableObject {
         withAnimation(.easeOut(duration: 0.16)) {
             showSpotifyWeb = false
             isSearchMode = false
+            activeArtistHref = nil
             libraryDetail = nil
         }
         navigate(to: Self.homeURL, tab: .home)
+    }
+
+    func refreshLibrary() {
+        mediaBridge.navigateSPA(path: "/")
+    }
+
+    func openArtist(href: String) {
+        guard href.hasPrefix("/artist/") else { return }
+        if isLyricsMode {
+            isLyricsMode = false
+            applyVisualModes()
+        }
+        withAnimation(.easeOut(duration: 0.16)) {
+            showSpotifyWeb = false
+            isCoverflowMode = false
+            isSearchMode = false
+            activeArtistHref = href
+        }
+        mediaBridge.openArtist(path: href)
+    }
+
+    func closeArtist() {
+        withAnimation(.easeOut(duration: 0.16)) {
+            activeArtistHref = nil
+        }
+    }
+
+    func playContext(path: String, shuffle: Bool) {
+        mediaBridge.playContext(path: path, shuffle: shuffle)
+    }
+
+    func playArtistTrack(_ track: SpotifyTrack) {
+        guard let href = activeArtistHref else { return }
+        mediaBridge.playTrack(path: href, rowIndex: track.rowIndex)
+    }
+
+    func toggleRowLike(_ track: SpotifyTrack) {
+        mediaBridge.toggleRowLike(rowIndex: track.rowIndex)
+    }
+
+    func refreshQueue() {
+        mediaBridge.openQueue()
+    }
+
+    func playQueueTrack(_ track: SpotifyTrack) {
+        mediaBridge.playQueueTrack(rowIndex: track.rowIndex)
+    }
+
+    func scanConnectDevices() {
+        mediaBridge.scanConnectDevices()
+    }
+
+    func selectConnectDevice(_ name: String) {
+        mediaBridge.selectConnectDevice(name: name)
+    }
+
+    func skipBy(seconds: Double) {
+        guard playback.durationSeconds > 0 else { return }
+        let target = max(0, min(playback.durationSeconds, playback.positionSeconds + seconds))
+        seek(to: target / playback.durationSeconds)
     }
 
     func openSearch() {
@@ -495,6 +637,7 @@ final class SpotifyWebViewModel: ObservableObject {
         withAnimation(.easeOut(duration: 0.16)) {
             showSpotifyWeb = false
             isSearchMode = false
+            activeArtistHref = nil
             libraryDetail = item
         }
         librarySearch = ""

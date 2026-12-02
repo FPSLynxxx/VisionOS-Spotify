@@ -167,3 +167,84 @@ struct LyricsView: View {
         )
     }
 }
+
+/// Detached Multi-Window transparent floating lyrics strip that can be pinned anywhere in your room.
+struct FloatingLyricsWindowView: View {
+    @ObservedObject var model: SpotifyWebViewModel
+
+    private var lines: [String] { model.playback.lyricsLines }
+    private var activeIndex: Int { model.playback.activeLyricIndex }
+
+    private func line(at idx: Int) -> String? {
+        guard idx >= 0, idx < lines.count else { return nil }
+        let trimmed = lines[idx].trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "♪" : trimmed
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if !model.playback.title.isEmpty {
+                Text("\(model.playback.title) — \(model.playback.artist)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.white.opacity(0.65))
+                    .lineLimit(1)
+                    .shadow(color: .black.opacity(0.65), radius: 8, y: 2)
+            }
+
+            if !model.playback.hasLyrics {
+                Text("No synced lyrics for this track")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(Color.white.opacity(0.62))
+            } else if lines.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView().tint(.white)
+                    Text("Loading synced lyrics…")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.7))
+                }
+            } else {
+                let idx = activeIndex >= 0 ? activeIndex : 0
+                if let prev = line(at: idx - 1) {
+                    Text(prev)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.38))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(1)
+                        .shadow(color: .black.opacity(0.55), radius: 8, y: 2)
+                }
+                if let current = line(at: idx) {
+                    Text(current)
+                        .font(.system(size: 38, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.75)
+                        .shadow(color: .black.opacity(0.75), radius: 14, y: 4)
+                        .id("float-\(idx)")
+                }
+                if let next = line(at: idx + 1) {
+                    Button {
+                        model.seekToLyric(index: idx + 1)
+                    } label: {
+                        Text(next)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(Color.white.opacity(0.58))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(1)
+                            .shadow(color: .black.opacity(0.55), radius: 8, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.clear)
+        .animation(.easeInOut(duration: 0.3), value: activeIndex)
+        .onAppear {
+            if model.playback.pagePath != "/lyrics" {
+                model.mediaBridge.openLyricsIfNeeded()
+            }
+        }
+    }
+}

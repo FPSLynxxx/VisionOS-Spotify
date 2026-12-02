@@ -21,12 +21,27 @@ struct VisionSpotifyApp: App {
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
                         configureAudioSession()
+                        model.applyAudioSpatialMode()
                         model.handleAppBecameActive()
                     }
                 }
         }
         .windowStyle(.plain)
         .defaultSize(width: 1280, height: 800)
+
+        // Detached Multi-Window Floating Mini Player (pin anywhere in your room)
+        WindowGroup(id: SpotifyWebViewModel.floatingMiniWindowID) {
+            MiniPlayerView(model: model)
+        }
+        .windowStyle(.plain)
+        .defaultSize(width: 540, height: 640)
+
+        // Detached Multi-Window Floating Transparent Lyrics (pin anywhere while multitasking)
+        WindowGroup(id: SpotifyWebViewModel.floatingLyricsWindowID) {
+            FloatingLyricsWindowView(model: model)
+        }
+        .windowStyle(.plain)
+        .defaultSize(width: 820, height: 320)
 
         ImmersiveSpace(id: SpotifyWebViewModel.immersiveSpaceID) {
             ImmersiveView(model: model)

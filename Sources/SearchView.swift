@@ -197,7 +197,9 @@ struct SearchView: View {
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .onTapGesture {
-                    if top.href.hasPrefix("/playlist/") || top.href.hasPrefix("/album/") {
+                    if top.href.hasPrefix("/artist/") {
+                        model.openArtist(href: top.href)
+                    } else if top.href.hasPrefix("/playlist/") || top.href.hasPrefix("/album/") {
                         model.openDetail(top)
                     } else if let firstSong = results.songs.first {
                         model.playSearchTrack(firstSong)
@@ -301,7 +303,9 @@ struct SearchView: View {
         .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .hoverEffect(.highlight)
         .onTapGesture {
-            if item.href.hasPrefix("/playlist/") || item.href.hasPrefix("/album/") || item.href.hasPrefix("/collection/") {
+            if item.href.hasPrefix("/artist/") {
+                model.openArtist(href: item.href)
+            } else if item.href.hasPrefix("/playlist/") || item.href.hasPrefix("/album/") || item.href.hasPrefix("/collection/") {
                 model.openDetail(item)
             } else {
                 model.play(item)
