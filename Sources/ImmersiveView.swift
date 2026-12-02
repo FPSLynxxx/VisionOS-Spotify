@@ -466,6 +466,12 @@ final class ImmersiveScene {
         layout(eyeHeight: eyeHeight)
     }
 
+    /// Extra attachment (profiler) to the right of the player panel; moves with it.
+    func attachBesidePanel(_ entity: Entity) {
+        entity.position = [0.58, 0, 0]
+        panelRoot.addChild(entity)
+    }
+
     /// Ring card tops and the control panel's top line up with the eyes; the big cover sits just above.
     func layout(eyeHeight: Float) {
         self.eyeHeight = eyeHeight
