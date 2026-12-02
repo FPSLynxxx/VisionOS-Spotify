@@ -773,21 +773,23 @@ final class ImmersiveScene {
         floorGlow.position = [0, 0.002, 0]
 
         // 3D Bevelled Album Sleeve + Spinning Vinyl Record Stage
+        // Generous Z-separation prevents depth-buffer Z-fighting at 2.6m viewing distance.
         let sleeveBack = ModelEntity(
             mesh: .generateBox(width: 1.32, height: 1.32, depth: 0.026, cornerRadius: 0.04),
             materials: [UnlitMaterial(color: UIColor(white: 0.08, alpha: 1))]
         )
-        sleeveBack.position = [0, 0, -0.015]
+        sleeveBack.position = [0, 0, -0.032]
         let coverMesh = MeshResource.generatePlane(width: 1.3, height: 1.3, cornerRadius: 0.06)
         artworkPlane = ModelEntity(
             mesh: coverMesh,
             materials: [UnlitMaterial(color: UIColor(white: 0.15, alpha: 1))]
         )
+        artworkPlane.position = [0, 0, 0]
         artworkNext = ModelEntity(
             mesh: coverMesh,
             materials: [UnlitMaterial(color: UIColor(white: 0.15, alpha: 1))]
         )
-        artworkNext.position = [0, 0, 0.003]
+        artworkNext.position = [0, 0, 0.016]
         artworkNext.isEnabled = false
 
         // Spinning Vinyl Disc (black grooves + album-tinted center label + silver spindle)
@@ -815,7 +817,7 @@ final class ImmersiveScene {
         vinylRoot.addChild(grooveRing)
         vinylRoot.addChild(vinylLabel)
         vinylRoot.addChild(spindle)
-        vinylRoot.position = [0, 0, -0.028]
+        vinylRoot.position = [0, 0, -0.065]
 
         stageContent.addChild(vinylRoot)
         stageContent.addChild(sleeveBack)
@@ -1390,6 +1392,10 @@ final class ImmersiveScene {
             guard let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color)),
                   generation == artworkGeneration else { return }
             PerfMonitor.shared.recordAsync("cover texture", seconds: CACurrentMediaTime() - started)
+            // If a previous fade was mid-flight, commit it to artworkPlane first so it never flashes back.
+            if artworkFadeProgress != nil, let prevMats = artworkNext.model?.materials {
+                artworkPlane.model?.materials = prevMats
+            }
             artworkNext.model?.materials = [Self.texturedMaterial(texture)]
             artworkNext.components.set(OpacityComponent(opacity: 0))
             artworkNext.isEnabled = true

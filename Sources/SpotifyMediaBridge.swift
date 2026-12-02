@@ -298,6 +298,11 @@ final class SpotifyMediaBridge {
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
+    /// Idempotently open Spotify's `/lyrics` view without ever toggling it closed.
+    func openLyricsIfNeeded() {
+        callPageHelper("__visionOpenLyrics", arguments: [])
+    }
+
     func clickLyricsButton() {
         let js = """
         (function() {
@@ -877,6 +882,23 @@ final class SpotifyMediaBridge {
                 row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
             }
         };
+        window.__visionOpenLyrics = async function() {
+            if (isCollectingTracks) return;
+            if (window.location.pathname === '/lyrics') { scheduleRead(); return; }
+            const btn = document.querySelector('button[data-testid="lyrics-button"]')
+                || document.querySelector('button[aria-label*="lyrics" i]');
+            if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+                const pressed = btn.getAttribute('aria-pressed') === 'true' || btn.getAttribute('data-active') === 'true';
+                if (!pressed) pageClick(btn);
+                await new Promise(r => setTimeout(r, 350));
+            }
+            if (window.location.pathname !== '/lyrics') {
+                visionNavigate('/lyrics');
+            }
+            await waitFor(() => document.querySelector('[data-testid="fullscreen-lyric"], [data-testid="lyrics-line"], [class*="lyricsContent-lyric"]'), 4000);
+            scheduleRead();
+        };
+
         window.__visionSearch = async function(query) {
             const trimmed = (query || '').trim();
             const targetPath = trimmed ? '/search/' + encodeURIComponent(trimmed) : '/search';
@@ -1047,20 +1069,24 @@ final class SpotifyMediaBridge {
 
             const lyricsBtn = bar.querySelector('button[data-testid="lyrics-button"]')
                 || document.querySelector('button[data-testid="lyrics-button"]');
-            const hasLyrics = !!(lyricsBtn && !lyricsBtn.disabled && lyricsBtn.getAttribute('aria-disabled') !== 'true');
 
-            const lyricEls = Array.from(document.querySelectorAll('[data-testid="fullscreen-lyric"]'));
+            let lyricEls = Array.from(document.querySelectorAll('[data-testid="fullscreen-lyric"]'));
+            if (!lyricEls.length) {
+                lyricEls = Array.from(document.querySelectorAll('[data-testid="lyrics-line"], [class*="lyricsContent-lyric"]'));
+            }
             const lyricsLines = [];
             let activeLyricIndex = -1;
             lyricEls.forEach((el, idx) => {
                 const text = (el.textContent || '').trim();
                 lyricsLines.push(text);
-                const cls = el.className || '';
+                const cls = (typeof el.className === 'string' ? el.className : '') || '';
                 const styleColor = window.getComputedStyle(el).color || '';
                 if (cls.includes('active') || el.getAttribute('aria-current') === 'true' || styleColor === 'rgb(255, 255, 255)') {
                     activeLyricIndex = idx;
                 }
             });
+            const hasLyrics = lyricsLines.length > 0
+                || !!(lyricsBtn && !lyricsBtn.disabled && lyricsBtn.getAttribute('aria-disabled') !== 'true');
 
             const volInput = document.querySelector('[data-testid="volume-bar"] input[type="range"]');
             let volume = 0.75;

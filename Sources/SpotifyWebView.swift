@@ -117,7 +117,7 @@ final class SpotifyWebViewModel: ObservableObject {
         didSet {
             UserDefaults.standard.set(immersiveShowsLyrics, forKey: DefaultsKey.immersiveLyrics)
             if immersiveShowsLyrics {
-                ensureImmersiveLyricsLoaded()
+                ensureImmersiveLyricsLoaded(force: true)
             }
         }
     }
@@ -166,12 +166,16 @@ final class SpotifyWebViewModel: ObservableObject {
         }
     }
 
+    private var lastLyricsOpenAttempt: Date = .distantPast
+
     /// Ensures the hidden Spotify page opens `/lyrics` so synced lines populate in Immersive mode
-    /// without interrupting an active tracklist scroll collection.
-    func ensureImmersiveLyricsLoaded() {
+    /// without interrupting an active tracklist scroll collection or accidentally toggling lyrics off.
+    func ensureImmersiveLyricsLoaded(force: Bool = false) {
         guard isImmersiveOpen, immersiveShowsLyrics, !playback.isCollectingTracks else { return }
-        if webView?.url?.path != "/lyrics" {
-            mediaBridge.clickLyricsButton()
+        if !force, Date().timeIntervalSince(lastLyricsOpenAttempt) < 2.0 { return }
+        if playback.pagePath != "/lyrics" || playback.lyricsLines.isEmpty {
+            lastLyricsOpenAttempt = Date()
+            mediaBridge.openLyricsIfNeeded()
         }
     }
     @Published var immersiveVisualizerMode: SpectrumRingsVisualizer.Mode = {
@@ -511,8 +515,8 @@ final class SpotifyWebViewModel: ObservableObject {
             if context != ringContext { ringContext = context }
             // Once ring track collection finishes, open /lyrics if immersive lyrics are toggled on.
             if isImmersiveOpen, immersiveShowsLyrics, !state.isCollectingTracks,
-               state.hasLyrics, state.lyricsLines.isEmpty, webView?.url?.path != "/lyrics" {
-                mediaBridge.clickLyricsButton()
+               state.lyricsLines.isEmpty, state.pagePath != "/lyrics" {
+                ensureImmersiveLyricsLoaded()
             }
         } else if isImmersiveOpen, ringContext?.path != path, ringCollectRequested != path,
                   !state.contextIsGuess || ringContext == nil {
@@ -521,6 +525,11 @@ final class SpotifyWebViewModel: ObservableObject {
             ringCollectRequested = path
             debugLog("Collecting ring tracks for \(path)")
             mediaBridge.openAndCollectTracks(path: path)
+        }
+        // Also re-open /lyrics when immersive lyrics are active and collection just finished.
+        if isImmersiveOpen, immersiveShowsLyrics, !state.isCollectingTracks,
+           state.lyricsLines.isEmpty, state.pagePath != "/lyrics" {
+            ensureImmersiveLyricsLoaded()
         }
     }
 
