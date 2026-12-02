@@ -51,6 +51,8 @@ final class PerfMonitor: ObservableObject {
     private let start = CACurrentMediaTime()
 
     private init() {}
+    private var watchdog: Timer?
+    private var lastStall: (time: Double, ms: Double)?
 
     /// Call once per rendered update with RealityKit's frame delta.
     func recordFrame(deltaTime: Double) {
@@ -64,7 +66,11 @@ final class PerfMonitor: ObservableObject {
         if deltaTime > Self.hitchThreshold {
             hitchTimes.append(now)
             let cause = recentMarks.last(where: { now - $0.time < 0.75 })?.text
-            logEvent(String(format: "hitch %.0f ms", deltaTime * 1000) + (cause.map { " after \($0)" } ?? ""))
+            // A main-thread stall overlapping this frame means our process (UI/JS bridge) caused it;
+            // otherwise the frame was dropped by rendering (GPU/compositor, other processes).
+            let stall = lastStall.flatMap { now - $0.time < 0.2 ? $0.ms : nil }
+            let origin = stall.map { String(format: " · main thread blocked %.0f ms", $0) } ?? " · main thread free"
+            logEvent(String(format: "hitch %.0f ms", deltaTime * 1000) + origin + (cause.map { " after \($0)" } ?? ""))
         }
         if now - lastPublish >= 1 { publish(now: now) }
     }
@@ -74,6 +80,35 @@ final class PerfMonitor: ObservableObject {
         let begin = CACurrentMediaTime()
         defer { add(name, seconds: CACurrentMediaTime() - begin, to: &sectionTotals) }
         return try body()
+    }
+
+    /// Count an occurrence (shown as calls in the main-thread table).
+    func count(_ name: String) {
+        add(name, seconds: 0, to: &sectionTotals)
+    }
+
+    /// A 100 Hz main-run-loop timer; gaps much longer than its period mean the main thread was busy.
+    func startMainThreadWatchdog() {
+        guard watchdog == nil else { return }
+        var last = CACurrentMediaTime()
+        let timer = Timer(timeInterval: 0.01, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                let now = CACurrentMediaTime()
+                let gap = now - last
+                last = now
+                if gap > 0.03 {
+                    PerfMonitor.shared.lastStall = (now, gap * 1000)
+                    PerfMonitor.shared.add("main thread stall", seconds: gap, to: &PerfMonitor.shared.sectionTotals)
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        watchdog = timer
+    }
+
+    func stopMainThreadWatchdog() {
+        watchdog?.invalidate()
+        watchdog = nil
     }
 
     /// Record the wall time of finished async work (not main-thread cost).

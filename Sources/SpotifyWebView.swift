@@ -83,6 +83,7 @@ final class SpotifyWebViewModel: ObservableObject {
     /// Spotify Connect playback has been pulled to this browser once this launch.
     private var didClaimPlayback = false
     @Published var immersiveShowsProfiler = false
+    private var publishCounter: AnyCancellable?
 
     // MARK: Immersive space
 
@@ -197,6 +198,10 @@ final class SpotifyWebViewModel: ObservableObject {
         // Profiler snapshots (published while the immersive space runs) readable as window.__visionPerf.
         PerfMonitor.shared.exportJSON = { [weak self] json in
             self?.webView?.evaluateJavaScript("window.__visionPerf = \(json);", completionHandler: nil)
+        }
+        // How often SwiftUI is told the model changed (each one re-evaluates every observing view).
+        publishCounter = objectWillChange.sink { _ in
+            MainActor.assumeIsolated { PerfMonitor.shared.count("model publishes") }
         }
     }
 

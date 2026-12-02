@@ -115,12 +115,14 @@ struct ImmersiveView: View {
             scene.log = { [weak model] message in model?.debugLog(message) }
             model.debugLog("Immersive space appeared; \(scene.visualizerStatus)")
             model.isImmersiveOpen = true
+            PerfMonitor.shared.startMainThreadWatchdog()
             scene.updateRing(entries: Self.ringEntries(model.ringContext))
             scene.focusSong(title: model.playback.title)
             scene.updateArtwork(model.artworkImage)
         }
         .onDisappear {
             model.isImmersiveOpen = false
+            PerfMonitor.shared.stopMainThreadWatchdog()
             updateSubscription?.cancel()
             updateSubscription = nil
         }
