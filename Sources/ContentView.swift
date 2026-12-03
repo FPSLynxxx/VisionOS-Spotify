@@ -38,7 +38,9 @@ struct ContentView: View {
                             in: RoundedRectangle(cornerRadius: 34, style: .continuous),
                             displayMode: (model.isFrameless || hideWebView) ? .never : .always
                         )
-                        .opacity(hideWebView ? 0.001 : 1.0)
+                        // Keep hidden WKWebView above WebKit's <0.01 occlusion threshold so React Router,
+                        // Search results, and virtualized tracklists stay live without opening Browser View.
+                        .opacity(hideWebView ? (model.isFrameless ? 0.002 : 0.015) : 1.0)
                         .allowsHitTesting(!hideWebView)
                 }
                 .clipped()

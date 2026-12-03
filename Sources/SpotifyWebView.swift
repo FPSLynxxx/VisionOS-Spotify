@@ -1065,7 +1065,7 @@ final class SpotifyWebViewModel: ObservableObject {
     func playArtistTrack(_ track: SpotifyTrack) {
         guard let href = activeArtistHref else { return }
         configureAudioSession()
-        mediaBridge.playTrack(path: href, rowIndex: track.rowIndex)
+        mediaBridge.playTrack(path: href, rowIndex: track.rowIndex, title: track.title)
     }
 
     func toggleRowLike(_ track: SpotifyTrack) {
@@ -1078,7 +1078,7 @@ final class SpotifyWebViewModel: ObservableObject {
 
     func playQueueTrack(_ track: SpotifyTrack) {
         configureAudioSession()
-        mediaBridge.playQueueTrack(rowIndex: track.rowIndex)
+        mediaBridge.playQueueTrack(rowIndex: track.rowIndex, title: track.title)
     }
 
     func scanConnectDevices() {
@@ -1128,7 +1128,7 @@ final class SpotifyWebViewModel: ObservableObject {
 
     func playSearchTrack(_ track: SpotifyTrack) {
         configureAudioSession()
-        mediaBridge.playSearchTrack(rowIndex: track.rowIndex)
+        mediaBridge.playSearchTrack(rowIndex: track.rowIndex, title: track.title)
     }
 
     func openLikedSongs() {
@@ -1191,14 +1191,14 @@ final class SpotifyWebViewModel: ObservableObject {
     func playTrack(_ track: SpotifyTrack) {
         guard let detail = libraryDetail else { return }
         configureAudioSession()
-        mediaBridge.playTrack(path: detail.href, rowIndex: track.rowIndex)
+        mediaBridge.playTrack(path: detail.href, rowIndex: track.rowIndex, title: track.title)
     }
 
     /// Plays a song from the immersive ring's playlist/album.
     func playRingTrack(_ track: SpotifyTrack) {
         guard let context = ringContext else { return }
         configureAudioSession()
-        mediaBridge.playTrack(path: context.path, rowIndex: track.rowIndex)
+        mediaBridge.playTrack(path: context.path, rowIndex: track.rowIndex, title: track.title)
     }
 
     /// The ring shows the playlist/album the current song plays from. Its tracklist is read when the

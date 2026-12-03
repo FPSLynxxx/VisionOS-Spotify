@@ -295,9 +295,9 @@ final class SpotifyMediaBridge {
         callPageHelper("__visionPlayContext", arguments: [path, shuffle, collectTracks])
     }
 
-    /// Play one tracklist row of a route.
-    func playTrack(path: String, rowIndex: Int) {
-        callPageHelper("__visionPlayRow", arguments: [path, rowIndex])
+    /// Play one tracklist row of a route (matches by rowIndex with title fallback).
+    func playTrack(path: String, rowIndex: Int, title: String = "") {
+        callPageHelper("__visionPlayRow", arguments: [path, rowIndex, title])
     }
 
     /// Navigate the hidden page to `/search/<query>` and wait for results to render.
@@ -306,8 +306,8 @@ final class SpotifyMediaBridge {
     }
 
     /// Play a song row directly from the current `/search/<query>` page.
-    func playSearchTrack(rowIndex: Int) {
-        callPageHelper("__visionPlaySearchRow", arguments: [rowIndex])
+    func playSearchTrack(rowIndex: Int, title: String = "") {
+        callPageHelper("__visionPlaySearchRow", arguments: [rowIndex, title])
     }
 
     /// Toggle the Like/Save heart on a specific tracklist row.
@@ -321,8 +321,8 @@ final class SpotifyMediaBridge {
     }
 
     /// Play a queued track row on `/queue`.
-    func playQueueTrack(rowIndex: Int) {
-        callPageHelper("__visionPlayQueueRow", arguments: [rowIndex])
+    func playQueueTrack(rowIndex: Int, title: String = "") {
+        callPageHelper("__visionPlayQueueRow", arguments: [rowIndex, title])
     }
 
     /// Open a Spotify `/artist/<id>` route on the hidden WebView to populate `artistPage`.
@@ -1080,14 +1080,152 @@ final class SpotifyMediaBridge {
         }
 
         function visionNavigate(path) {
-            if (window.location.pathname === path) return;
-            const link = Array.from(document.querySelectorAll('a[href]')).find(a => a.getAttribute('href') === path);
-            if (link) {
-                link.click();
-            } else {
-                window.history.pushState({}, '', path);
-                window.dispatchEvent(new PopStateEvent('popstate'));
+            if (!path) return;
+            const cleanPath = path.replace(/\\/+$/, '') || '/';
+            const curPath = (window.location.pathname || '/').replace(/\\/+$/, '') || '/';
+            if (curPath === cleanPath) return;
+
+            // 1. Direct <a href="..."> match (exact or full origin URL)
+            const links = Array.from(document.querySelectorAll('a[href]'));
+            const exactLink = links.find(a => {
+                const href = (a.getAttribute('href') || '').replace(/\\/+$/, '') || '/';
+                return href === cleanPath || href === (window.location.origin + cleanPath);
+            });
+            if (exactLink) {
+                pageClick(exactLink);
+                return;
             }
+
+            // 2. Match Spotify URI in Your Library sidebar rows or Encore cards (always triggers React Router!)
+            const uriMatch = /^\\/(playlist|album|artist|show|collection)\\/([^/?#]+)$/.exec(cleanPath);
+            if (uriMatch) {
+                const spotifyUri = 'spotify:' + uriMatch[1] + ':' + uriMatch[2];
+                const sidebarRow = document.querySelector('[aria-labelledby*="' + spotifyUri + '"]');
+                if (sidebarRow) {
+                    const target = sidebarRow.querySelector('a[href], [role="button"], [data-encore-id="listRowTitle"]') || sidebarRow;
+                    pageClick(target);
+                    return;
+                }
+                const card = document.querySelector('[data-encore-id="card"][aria-labelledby*="' + spotifyUri + '"]');
+                if (card) {
+                    const target = card.querySelector('a[href]') || card;
+                    pageClick(target);
+                    return;
+                }
+            }
+
+            // 3. Partial link match (e.g. /collection/tracks, /search, /queue)
+            const partialLink = links.find(a => {
+                const href = a.getAttribute('href') || '';
+                return href.endsWith(cleanPath) || (cleanPath === '/collection/tracks' && href.includes('/collection/tracks'));
+            });
+            if (partialLink) {
+                pageClick(partialLink);
+                return;
+            }
+
+            // 4. Fallback: History pushState + popstate (for routes without mounted anchors)
+            window.history.pushState({}, '', cleanPath);
+            window.dispatchEvent(new PopStateEvent('popstate'));
+        }
+
+        function setReactInputValue(input, value) {
+            if (!input) return;
+            input.focus();
+            const proto = window.HTMLInputElement && window.HTMLInputElement.prototype;
+            const desc = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+            if (desc && desc.set) {
+                desc.set.call(input, value);
+            } else {
+                input.value = value;
+            }
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+
+        function hoverElement(el) {
+            if (!el) return;
+            const r = el.getBoundingClientRect();
+            const opts = { bubbles: true, cancelable: true, view: window, clientX: r.left + Math.min(28, r.width * 0.2), clientY: r.top + r.height / 2 };
+            el.dispatchEvent(new PointerEvent('pointerover', opts));
+            el.dispatchEvent(new PointerEvent('pointerenter', Object.assign({}, opts, { bubbles: false })));
+            el.dispatchEvent(new MouseEvent('mouseover', opts));
+            el.dispatchEvent(new MouseEvent('mouseenter', Object.assign({}, opts, { bubbles: false })));
+            el.dispatchEvent(new MouseEvent('mousemove', opts));
+        }
+
+        function findRowPlayButton(row) {
+            if (!row) return null;
+            return row.querySelector('button[aria-label^="Play"]')
+                || row.querySelector('button[data-testid="play-button"]')
+                || row.querySelector('button[aria-label*="Play" i]')
+                || row.querySelector('[role="gridcell"]:first-child button')
+                || row.querySelector('button[class*="play" i]');
+        }
+
+        async function playTrackRowElement(row) {
+            if (!row) return false;
+            try { row.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (_) {}
+            hoverElement(row);
+            await new Promise(r => setTimeout(r, 55));
+
+            let play = findRowPlayButton(row);
+            if (!play) {
+                // Click row once to focus/reveal play button on Spotify's virtualized row
+                pageClick(row);
+                hoverElement(row);
+                await new Promise(r => setTimeout(r, 75));
+                play = findRowPlayButton(row);
+            }
+            if (play) {
+                pageClick(play);
+                scheduleRead();
+                return true;
+            }
+
+            // Full synthetic double-click sequence for React onDoubleClick
+            const r = row.getBoundingClientRect();
+            const cx = r.left + r.width / 2;
+            const cy = r.top + r.height / 2;
+            for (let detail = 1; detail <= 2; detail++) {
+                const opts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, detail };
+                row.dispatchEvent(new PointerEvent('pointerdown', opts));
+                row.dispatchEvent(new MouseEvent('mousedown', opts));
+                row.dispatchEvent(new PointerEvent('pointerup', opts));
+                row.dispatchEvent(new MouseEvent('mouseup', opts));
+                row.dispatchEvent(new MouseEvent('click', opts));
+            }
+            row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0, detail: 2 }));
+            scheduleRead();
+            return true;
+        }
+
+        function findRowByIndexOrTitle(rowIndex, expectedTitle) {
+            const normTarget = (expectedTitle || '').trim().toLowerCase();
+            if (rowIndex > 0) {
+                const exact = document.querySelector('[aria-rowindex="' + rowIndex + '"] [data-testid="tracklist-row"]');
+                if (exact) {
+                    if (!normTarget) return exact;
+                    const tEl = exact.querySelector('[data-testid="internal-track-link"] div, [data-testid="internal-track-link"], a[href^="/track/"]');
+                    const txt = (tEl ? tEl.textContent : exact.textContent || '').trim().toLowerCase();
+                    if (txt.includes(normTarget)) return exact;
+                }
+            }
+            if (normTarget) {
+                const rows = Array.from(document.querySelectorAll('[data-testid="tracklist-row"]'));
+                const byTitle = rows.find(row => {
+                    const tEl = row.querySelector('[data-testid="internal-track-link"] div, [data-testid="internal-track-link"], a[href^="/track/"]');
+                    const txt = (tEl ? tEl.textContent : '').trim().toLowerCase();
+                    return txt === normTarget || txt.includes(normTarget);
+                });
+                if (byTitle) return byTitle;
+            }
+            if (rowIndex > 0) {
+                return document.querySelector('[aria-rowindex="' + rowIndex + '"] [data-testid="tracklist-row"]')
+                    || document.querySelectorAll('[data-testid="tracklist-row"]')[Math.max(0, rowIndex - 1)]
+                    || null;
+            }
+            return null;
         }
 
         function waitFor(check, timeoutMs) {
@@ -1297,54 +1435,86 @@ final class SpotifyMediaBridge {
         };
 
         window.__visionPlayContext = async function(path, shuffle, collectTracks) {
-            if (collectTracks) {
-                isCollectingTracks = true;
-                scheduleRead();
-            }
+            // Cancel any active background tracklist scroll so it never fights navigation or Play clicks!
+            ++collectToken;
+            isCollectingTracks = !!collectTracks;
+            if (collectTracks) scheduleRead();
+
+            const findContextPlay = () => {
+                const main = document.querySelector('main, [data-testid="playlist-page"], [data-testid="album-page"], [data-testid="artist-page"], .Root__main-view') || document;
+                return main.querySelector('[data-testid="action-bar-row"] button[data-testid="play-button"]')
+                    || main.querySelector('[data-testid="action-bar-row"] [data-testid="play-button"]')
+                    || main.querySelector('section button[data-testid="play-button"]')
+                    || main.querySelector('button[data-testid="play-button"]')
+                    || main.querySelector('[data-testid="play-button"]');
+            };
+
             visionNavigate(path);
-            const playButton = await waitFor(() => window.location.pathname === path
-                && document.querySelector('[data-testid="action-bar-row"] [data-testid="play-button"]'), 10000);
-            if (!playButton) {
-                if (collectTracks) {
-                    isCollectingTracks = false;
-                    scheduleRead();
-                }
-                return;
-            }
+            const cleanTarget = (path || '').replace(/\\/+$/, '');
+            const playButton = await waitFor(() => {
+                const cur = (window.location.pathname || '').replace(/\\/+$/, '');
+                if (cur !== cleanTarget) return null;
+                return findContextPlay();
+            }, 8000);
+
             const shuffleButton = document.querySelector('footer[data-testid="now-playing-bar"] button[data-testid="control-button-shuffle"], button[data-testid="control-button-shuffle"]');
             if (shuffleButton && (shuffleButton.getAttribute('aria-checked') === 'true') !== shuffle) {
                 pageClick(shuffleButton);
             }
-            const label = (playButton.getAttribute('aria-label') || '').toLowerCase();
-            if (!label.includes('pause')) pageClick(playButton);
+
+            if (playButton) {
+                const label = (playButton.getAttribute('aria-label') || '').toLowerCase();
+                if (!label.includes('pause')) {
+                    pageClick(playButton);
+                    scheduleRead();
+                }
+            } else {
+                // Fallback: play the first visible track row on the destination page
+                const firstRow = document.querySelector('[data-testid="tracklist-row"]');
+                if (firstRow) {
+                    await playTrackRowElement(firstRow);
+                }
+            }
+
             if (collectTracks && window.__visionCollectTracks) {
                 await window.__visionCollectTracks(path);
+            } else if (collectTracks) {
+                isCollectingTracks = false;
+                scheduleRead();
             }
         };
 
-        window.__visionPlayRow = async function(path, rowIndex) {
+        window.__visionPlayRow = async function(path, rowIndex, expectedTitle) {
+            // Cancel any in-flight tracklist scroll collection immediately so it doesn't scroll the target row away!
+            ++collectToken;
+            isCollectingTracks = false;
+
             visionNavigate(path);
-            const anyRow = await waitFor(() => window.location.pathname === path && document.querySelector('[data-testid="tracklist-row"]'), 10000);
+            const cleanTarget = (path || '').replace(/\\/+$/, '');
+            const anyRow = await waitFor(() => {
+                const cur = (window.location.pathname || '').replace(/\\/+$/, '');
+                return cur === cleanTarget && document.querySelector('[data-testid="tracklist-row"]');
+            }, 8000);
             if (!anyRow) return;
-            const findRow = () => document.querySelector('[aria-rowindex="' + rowIndex + '"] [data-testid="tracklist-row"]');
-            let row = findRow();
+
+            let row = findRowByIndexOrTitle(rowIndex, expectedTitle);
             const scroller = scrollerFor(anyRow);
-            for (let i = 0; !row && scroller && i < 12; i++) {
-                // Rows are ~56px tall; jump near the target, then nudge until it renders.
+            for (let i = 0; !row && scroller && i < 16; i++) {
                 const rendered = Array.from(document.querySelectorAll('[aria-rowindex]')).map(n => parseInt(n.getAttribute('aria-rowindex'), 10)).filter(n => !isNaN(n));
                 const maxRendered = rendered.length ? Math.max(...rendered) : 0;
-                scroller.scrollTop += rowIndex > maxRendered ? Math.max(scroller.clientHeight * 0.8, (rowIndex - maxRendered) * 56) : -scroller.clientHeight * 0.8;
-                await new Promise(r => setTimeout(r, 200));
-                row = findRow();
+                const minRendered = rendered.length ? Math.min(...rendered) : 0;
+                if (rowIndex > maxRendered) {
+                    scroller.scrollTop += Math.max(scroller.clientHeight * 0.75, (rowIndex - maxRendered) * 52);
+                } else if (rowIndex < minRendered) {
+                    scroller.scrollTop -= Math.max(scroller.clientHeight * 0.75, (minRendered - rowIndex) * 52);
+                } else {
+                    scroller.scrollTop += scroller.clientHeight * 0.6;
+                }
+                await new Promise(r => setTimeout(r, 180));
+                row = findRowByIndexOrTitle(rowIndex, expectedTitle);
             }
             if (!row) return;
-            const play = row.querySelector('button[aria-label^="Play"]');
-            if (play) {
-                pageClick(play);
-            } else {
-                const r = row.getBoundingClientRect();
-                row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
-            }
+            await playTrackRowElement(row);
         };
         window.__visionToggleRowLike = function(rowIndex) {
             const row = document.querySelector('[aria-rowindex="' + rowIndex + '"] [data-testid="tracklist-row"]');
@@ -1546,51 +1716,71 @@ final class SpotifyMediaBridge {
             scheduleRead();
         };
 
+        let searchSeq = 0;
         window.__visionSearch = async function(query) {
+            const seq = ++searchSeq;
             const trimmed = (query || '').trim();
-            const targetPath = trimmed ? '/search/' + encodeURIComponent(trimmed) : '/search';
-            visionNavigate(targetPath);
-            if (!trimmed) { scheduleRead(); return; }
-            await waitFor(() => window.location.pathname.startsWith('/search/')
-                && (document.querySelector('[data-testid="tracklist-row"]') || document.querySelector('[data-encore-id="card"]')), 8000);
-            scheduleRead();
-        };
+            const findSearchInput = () => document.querySelector('input[data-testid="search-input"]')
+                || document.querySelector('form[role="search"] input')
+                || document.querySelector('input[type="search"]')
+                || document.querySelector('input[placeholder*="What do you want to play" i]');
 
-        window.__visionPlaySearchRow = function(rowIndex) {
-            if (!window.location.pathname.startsWith('/search/')) return;
-            const row = document.querySelector('[aria-rowindex="' + rowIndex + '"] [data-testid="tracklist-row"]')
-                || document.querySelectorAll('[data-testid="tracklist-row"]')[Math.max(0, rowIndex - 1)];
-            if (!row) return;
-            const play = row.querySelector('button[aria-label^="Play"]');
-            if (play) {
-                pageClick(play);
-            } else {
-                const r = row.getBoundingClientRect();
-                row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+            let input = findSearchInput();
+            if (!input) {
+                const searchNav = document.querySelector('a[href="/search"], button[aria-label="Search"], [data-testid="search-icon"]');
+                if (searchNav) {
+                    pageClick(searchNav);
+                    input = await waitFor(() => findSearchInput(), 3000);
+                }
             }
+            if (seq !== searchSeq) return;
+
+            if (input) {
+                // Drive Spotify's REAL controlled React search input so results load natively without Browser View!
+                setReactInputValue(input, trimmed);
+                if (trimmed) {
+                    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+                    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+                }
+            } else {
+                const targetPath = trimmed ? '/search/' + encodeURIComponent(trimmed) : '/search';
+                visionNavigate(targetPath);
+            }
+
+            if (!trimmed) { scheduleRead(); return; }
+            await waitFor(() => seq === searchSeq
+                && (window.location.pathname.startsWith('/search')
+                    && (document.querySelector('[data-testid="tracklist-row"]') || document.querySelector('[data-encore-id="card"]'))), 8000);
+            if (seq === searchSeq) scheduleRead();
         };
 
-        window.__visionPlayQueueRow = async function(rowIndex) {
+        window.__visionPlaySearchRow = async function(rowIndex, expectedTitle) {
+            const row = findRowByIndexOrTitle(rowIndex, expectedTitle);
+            if (!row) return;
+            await playTrackRowElement(row);
+        };
+
+        window.__visionPlayQueueRow = async function(rowIndex, expectedTitle) {
             if (window.location.pathname !== '/queue') {
                 visionNavigate('/queue');
                 await waitFor(() => window.location.pathname === '/queue' && document.querySelector('[data-testid="tracklist-row"]'), 5000);
             }
-            const row = document.querySelector('[aria-rowindex="' + rowIndex + '"] [data-testid="tracklist-row"]')
-                || document.querySelectorAll('[data-testid="tracklist-row"]')[Math.max(0, rowIndex - 1)];
+            const row = findRowByIndexOrTitle(rowIndex, expectedTitle);
             if (!row) return;
-            const play = row.querySelector('button[aria-label^="Play"]');
-            if (play) {
-                pageClick(play);
-            } else {
-                const r = row.getBoundingClientRect();
-                row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
-            }
+            await playTrackRowElement(row);
         };
 
         function readSearchResults(pagePath) {
-            if (!pagePath || !pagePath.startsWith('/search/')) return { query: '', topResult: null, songs: [], items: [] };
+            if (!pagePath || !pagePath.startsWith('/search')) return { query: '', topResult: null, songs: [], items: [] };
             let query = '';
-            try { query = decodeURIComponent(pagePath.slice('/search/'.length).split('/')[0] || ''); } catch (_) {}
+            if (pagePath.startsWith('/search/')) {
+                try { query = decodeURIComponent(pagePath.slice('/search/'.length).split('/')[0] || ''); } catch (_) {}
+            }
+            if (!query) {
+                const inp = document.querySelector('input[data-testid="search-input"], form[role="search"] input, input[type="search"]');
+                if (inp && inp.value) query = inp.value.trim();
+            }
+            if (!query) return { query: '', topResult: null, songs: [], items: [] };
 
             let topResult = null;
             const hero = document.querySelector('[data-testid="herocard-click-handler"]');
