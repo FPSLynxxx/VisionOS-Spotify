@@ -75,7 +75,7 @@ static inline float sampleShockCrest(float normR, float3 radii, float3 alphas, f
     return max(w0, max(w1, w2));
 }
 
-// MARK: - Kernel 1: Static Moody Architectural HDR Palette Strip (128×16 rgba16Float, updated ONLY on album change)
+// MARK: - Kernel 1: Crisp Architectural HDR Material Strip (256×64 rgba16Float, updated ONLY on album change)
 
 kernel void renderPaletteStrip(
     texture2d<half, access::write> outStrip [[texture(0)]],
@@ -89,28 +89,28 @@ kernel void renderPaletteStrip(
     float uCoord = (float(gid.x) + 0.5) / float(w);
     uint lane = min((gid.y * 4u) / h, 3u);
 
-    // Sculpted metallic ridge profile: deep atmospheric outer edges -> luminous center filament
-    float centerProfile = exp(-pow((uCoord - 0.5) * 2.35, 2.0));
-    float bevel = 0.28 + 0.72 * centerProfile;
+    // Tack-sharp architectural profile: clean solid edge-to-edge body + crisp tight inner hairline
+    // (eliminates soft/blurry grazing-angle Gaussian smearing on floor rails & 3D ring segments!)
+    float dCenter = abs(uCoord - 0.5) * 2.0; // 0 at center, 1 at edge
+    float body = 1.0 - smoothstep(0.72, 0.98, dCenter) * 0.25;
+    float hairline = 1.0 - smoothstep(0.0, 0.22, dCenter);
 
     float3 col;
     if (lane == 0u) {
-        // Lane 0: Deep moody monolith jewel tone (atmospheric primary)
+        // Lane 0: Deep moody monolith jewel tone (crisp solid body + subtle bright inner spine)
         float3 base = u.color0.rgb;
-        col = mix(base * 0.30, base * 1.15, bevel);
+        col = base * (0.78 * body + 0.42 * hairline);
     } else if (lane == 1u) {
         // Lane 1: Refined hero accent filament
         float3 acc = u.color1.rgb;
-        float3 core = mix(acc * 1.25, u.color2.rgb * 1.35, pow(centerProfile, 2.4) * 0.55);
-        col = mix(acc * 0.35, core, bevel);
+        col = mix(acc * (0.85 * body), u.color2.rgb * 1.35, hairline * 0.48);
     } else if (lane == 2u) {
         // Lane 2: Razor-hot ice-silver beat/shockwave crest highlight
-        float3 hot = u.color2.rgb;
-        col = mix(u.color1.rgb * 0.72, hot * 1.70, pow(centerProfile, 0.85));
+        col = mix(u.color1.rgb * 0.95, u.color2.rgb * 1.72, 0.45 + 0.55 * hairline);
     } else {
-        // Lane 3: Dark obsidian-slate architectural shadow base (for calm floor grid & dark structure)
-        float3 obsidian = mix(float3(0.055, 0.065, 0.090), u.color0.rgb * 0.26, 0.45);
-        col = mix(obsidian * 0.55, obsidian * 1.45, bevel);
+        // Lane 3: Crisp dark obsidian-slate architectural grid line (clean metallic contrast against 0,0,0 black)
+        float3 obsidian = mix(float3(0.085, 0.105, 0.145), u.color0.rgb * 0.40, 0.42);
+        col = obsidian * (0.72 * body + 0.55 * hairline);
     }
 
     outStrip.write(half4(half3(col), half(1.0)), gid);
@@ -342,7 +342,7 @@ static inline GeomQuad evalShockRings(
     return q;
 }
 
-// Evaluates Layer 4: 24 Concentric × 90-node 360° Obsidian-Energy Geometric Floor Wave Grid
+// Evaluates Layer 4: Tack-Sharp 24 Concentric × 90-Segment 360° Polar Architectural Floor Grid
 static inline GeomQuad evalFloorGrid(
     uint localIdx,
     float t,
@@ -353,51 +353,59 @@ static inline GeomQuad evalFloorGrid(
     float3 shockRadii,
     float3 shockAlphas
 ) {
-    uint ring = localIdx / 90u; // 0..23 concentric rings
-    uint spoke = localIdx % 90u; // 0..89 angular nodes
+    uint ring = localIdx / 90u;  // 0..23 concentric rings
+    uint spoke = localIdx % 90u; // 0..89 angular cells
     float fRing = float(ring) / 23.0;
     float normR = 0.05 + fRing * 1.05;
-    float r = 0.65 + pow(fRing, 1.15) * 10.6;
+    float r = 0.75 + pow(fRing, 1.12) * 10.5;
 
-    // Slow architectural counter-rotation of alternating concentric rings
-    float ringDrift = t * (0.035 + 0.025 * mid) * ((ring & 1u) == 0u ? 1.0 : -1.0);
+    // Very subtle architectural drift so grid reads solid & grounded against pure 0,0,0 black
+    float ringDrift = t * (0.022 + 0.015 * mid) * ((ring & 1u) == 0u ? 1.0 : -1.0);
     float a = (float(spoke) / 90.0) * 6.2831853 + ringDrift;
 
-    // Coherent travelling radial bass ripple + live beat shockwave crest
+    // Coherent travelling radial bass ripple + sharp beat shockwave ridge
     float radialWave = sin(r * 1.15 - t * (2.6 + 1.8 * bass));
     float angularHarmonic = cos(a * 6.0 + r * 0.35 - t * 0.9);
-    float shockCrest = sampleShockCrest(normR, shockRadii, shockAlphas, 12.0);
+    float shockCrest = sampleShockCrest(normR, shockRadii, shockAlphas, 13.0);
 
-    float waveLift = max(0.0, (radialWave * 0.08 + angularHarmonic * 0.035) * (0.35 + 0.85 * bass))
-                   + shockCrest * (0.26 + 0.22 * beat);
-    float y = 0.02 + waveLift;
+    float waveLift = max(0.0, (radialWave * 0.075 + angularHarmonic * 0.030) * (0.35 + 0.85 * bass))
+                   + shockCrest * (0.28 + 0.22 * beat);
+    float y = 0.015 + waveLift;
 
     float3 pos = float3(sin(a) * r, y, -cos(a) * r);
     float3 tang = float3(cos(a), 0.0, sin(a));
     float3 rad = float3(sin(a), 0.0, -cos(a));
 
-    // Distance-attenuated crisp obsidian-glass diamonds that flare into sharp luminous blades on shockwave crests
-    float distFade = 1.0 - smoothstep(0.75, 1.0, fRing) * 0.45;
-    float crestBoost = 1.0 + shockCrest * 1.35 + max(0.0, radialWave) * 0.35 * bass;
-    float halfLen = (0.038 + fRing * 0.085) * crestBoost * distFade;
-    float halfWid = (0.010 + fRing * 0.016) * (0.85 + 0.55 * shockCrest) * distFade;
+    // Crisp architectural polar grid: every 5th node is a precision radial spoke tick;
+    // all others form razor-sharp concentric segmented ring rails (0 blurry wide diamonds!)
+    bool isRadialTick = (spoke % 5u == 0u);
+    float arcStep = (6.2831853 * r) / 90.0;
+    float railHalfLen = arcStep * 0.42;
+    float tickHalfLen = (0.065 + fRing * 0.14) * (1.0 + 0.45 * shockCrest);
+    // Razor-thin uniform architectural line thickness (4.5 mm near -> 9.5 mm far) stays tack-sharp at grazing angles
+    float lineHalfWid = (0.0045 + fRing * 0.0050) * (1.0 + 0.55 * shockCrest);
 
-    // Color discipline: calm dark obsidian-slate at rest -> deep jewel on swells -> hero/ice-white ONLY on beat crests!
-    float laneV = 0.875; // dark obsidian-slate
-    if (shockCrest > 0.52) {
-        laneV = 0.625; // hot ice-silver wave crest
-    } else if (shockCrest > 0.20 || (radialWave > 0.62 && bass > 0.42)) {
+    // Color discipline: clean dark metallic obsidian at rest -> deep jewel on bass -> hot accent/ice-white on beat crests
+    float laneV = 0.875; // crisp dark obsidian-slate
+    if (shockCrest > 0.50) {
+        laneV = 0.625; // razor-hot ice-silver shockwave ridge
+    } else if (shockCrest > 0.18 || (radialWave > 0.65 && bass > 0.42)) {
         laneV = 0.375; // hero accent filament
-    } else if (radialWave > 0.15 || (spoke % 5u == 0u && high > 0.40)) {
+    } else if (radialWave > 0.18 || (isRadialTick && high > 0.35)) {
         laneV = 0.125; // deep atmospheric jewel
     }
 
     GeomQuad q;
     q.center = pos;
-    q.halfAxisA = tang * halfLen;
-    q.halfAxisB = rad * halfWid;
+    if (isRadialTick) {
+        q.halfAxisA = rad * tickHalfLen;
+        q.halfAxisB = tang * lineHalfWid;
+    } else {
+        q.halfAxisA = tang * railHalfLen;
+        q.halfAxisB = rad * lineHalfWid;
+    }
     q.laneV = laneV;
-    q.isDiamond = true;
+    q.isDiamond = false;
     return q;
 }
 

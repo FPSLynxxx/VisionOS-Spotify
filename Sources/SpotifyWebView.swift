@@ -979,8 +979,11 @@ final class SpotifyWebViewModel: ObservableObject {
         }
     }
 
+    private var lastScrapedCoverflow: [CoverflowItem] = []
+
     private func ingestCoverflow(_ scraped: [CoverflowItem]) {
-        guard !scraped.isEmpty else { return }
+        guard !scraped.isEmpty, scraped != lastScrapedCoverflow else { return }
+        lastScrapedCoverflow = scraped
         var updated = coverflowLibrary
         updated.ingest(scraped)
         guard updated != coverflowLibrary else { return }

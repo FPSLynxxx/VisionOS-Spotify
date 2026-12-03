@@ -808,17 +808,14 @@ final class ImmersiveScene {
     private let lyricsAnchor = Entity()
     private let stageTitleAnchor = Entity()
     private let starDome = Entity()
-    private let floorGlow: ModelEntity
     private let visualizerAnchor = Entity()
 
-    // Zero-hitch 2-sphere sky crossfade: upload new song's 64×32 texture ONCE to the standby sphere,
-    // fade its OpacityComponent 0 → 1 over 1.8s, then promote it to opaque and hide the old sphere.
+    // Zero-hitch 2-sphere sky crossfade (used only when visualizer is OFF; visualizer ON uses pure 0,0,0 OLED black).
     private let skyRoot = Entity()
     private var skyCurrent: ModelEntity
     private var skyNext: ModelEntity
     private var skyFadeProgress: Float?
     private var skyRedrawGeneration = 0
-    private var floorGlowGeneration = 0
     private var lastSkyPalette: [SIMD3<Float>] = defaultPalette
     private var skyUsesDarkVoid = true
     private static let skyFadeDuration: Float = 1.8
@@ -904,19 +901,13 @@ final class ImmersiveScene {
     }
 
     init() {
-        // Two identical inverted spheres for single-upload, zero-hitch sky crossfades (skyNext scales to 0.98 inside skyCurrent).
-        var skyMaterial = UnlitMaterial(color: UIColor(red: 0.02, green: 0.025, blue: 0.05, alpha: 1))
+        // Pure 0,0,0 micro-OLED black void sky when visualizer is active; 2-sphere crossfade when visualizer is OFF.
+        var skyMaterial = UnlitMaterial(color: .black)
         skyMaterial.faceCulling = .front
         let skyMesh = MeshResource.generateSphere(radius: 40)
         skyCurrent = ModelEntity(mesh: skyMesh, materials: [skyMaterial])
         skyNext = ModelEntity(mesh: skyMesh, materials: [skyMaterial])
         skyNext.isEnabled = false
-
-        // Grounded radial-faded floor glow disc beneath the particle rings.
-        var floorMat = UnlitMaterial(color: UIColor(red: 0.12, green: 0.14, blue: 0.24, alpha: 1))
-        floorMat.blending = .transparent(opacity: 0.55)
-        floorGlow = ModelEntity(mesh: .generatePlane(width: 10.4, depth: 10.4), materials: [floorMat])
-        floorGlow.position = [0, 0.002, 0]
 
         // 3D Bevelled Album Sleeve + Spinning Vinyl Record Stage
         // Generous Z-separation prevents depth-buffer Z-fighting at 2.6m viewing distance.
@@ -1019,11 +1010,11 @@ final class ImmersiveScene {
         skyRoot.addChild(skyNext)
         if let stars = Self.makeStarDomeEntity() {
             starDome.addChild(stars)
+            starDome.isEnabled = false
             skyRoot.addChild(starDome)
         }
         root.addChild(skyRoot)
 
-        root.addChild(floorGlow)
         root.addChild(ringRoot)
         root.addChild(stage)
         root.addChild(lyricsAnchor)
@@ -1041,9 +1032,6 @@ final class ImmersiveScene {
         } catch {
             visualizerStatus = "visualizer failed: \(error)"
         }
-
-        // Seed initial floor glow from default palette.
-        updateFloorGlow(palette: Self.defaultPalette)
     }
 
     func attachPanel(_ entity: Entity) {
@@ -1135,10 +1123,8 @@ final class ImmersiveScene {
         lastImmersionAmount = clamped
         if amount >= 0.999 {
             skyRoot.components.remove(OpacityComponent.self)
-            floorGlow.isEnabled = !visualizerAnchor.isEnabled
         } else {
             skyRoot.components.set(OpacityComponent(opacity: clamped))
-            floorGlow.isEnabled = !visualizerAnchor.isEnabled && clamped > 0.05
         }
     }
 
@@ -1152,8 +1138,7 @@ final class ImmersiveScene {
         stage.isEnabled = showStage
         stageTitleAnchor.isEnabled = showStage
         visualizerAnchor.isEnabled = showVisualizer
-        // Disable giant transparent floor plane while opaque Metal 360° floor grid is active (saves stereo GPU fill-rate!)
-        floorGlow.isEnabled = !showVisualizer && lastImmersionAmount > 0.05
+        starDome.isEnabled = !showVisualizer
         lyricsAnchor.isEnabled = showLyrics
         visualizer?.mode = visualizerMode
         if skyUsesDarkVoid != showVisualizer {
@@ -1649,13 +1634,10 @@ final class ImmersiveScene {
             ]
         }
 
-        // 3. Crossfade sky with a SINGLE texture upload on the standby sphere.
+        // 3. Crossfade sky (pure 0,0,0 black when visualizer is ON; vivid album gradient when OFF).
         crossfadeSky(to: target)
 
-        // 4. Refresh the radial floor glow to match.
-        updateFloorGlow(palette: target)
-
-        // 5. Crossfade crisp cover art smoothly onto the 3D stage sleeve.
+        // 4. Crossfade crisp cover art smoothly onto the 3D stage sleeve.
         artworkGeneration += 1
         let generation = artworkGeneration
         let started = CACurrentMediaTime()
@@ -1681,12 +1663,25 @@ final class ImmersiveScene {
         return material
     }
 
-    /// Upload the new song's sky texture ONCE to `skyNext` and crossfade it over `skyCurrent`.
+    /// Uses pure 0,0,0 micro-OLED black when the visualizer is active (zero texture banding or haze),
+    /// or uploads the song's vivid album gradient ONCE to `skyNext` when the visualizer is off.
     private func crossfadeSky(to palette: [SIMD3<Float>]) {
         lastSkyPalette = palette
         skyRedrawGeneration += 1
         let generation = skyRedrawGeneration
-        guard let image = Self.environmentImage(palette: palette, darkVoid: skyUsesDarkVoid) else { return }
+
+        if skyUsesDarkVoid {
+            skyFadeProgress = nil
+            var pureBlack = UnlitMaterial(color: .black)
+            pureBlack.faceCulling = .front
+            skyCurrent.model?.materials = [pureBlack]
+            skyCurrent.components.remove(OpacityComponent.self)
+            skyCurrent.scale = .one
+            skyNext.isEnabled = false
+            return
+        }
+
+        guard let image = Self.environmentImage(palette: palette, darkVoid: false) else { return }
         let started = CACurrentMediaTime()
         Task { [weak self] in
             guard let texture = try? await TextureResource(image: image, options: .init(semantic: .color)),
@@ -1704,53 +1699,6 @@ final class ImmersiveScene {
             self.skyNext.components.set(OpacityComponent(opacity: 0))
             self.skyNext.isEnabled = true
             self.skyFadeProgress = 0
-        }
-    }
-
-    private func updateFloorGlow(palette: [SIMD3<Float>]) {
-        floorGlowGeneration += 1
-        let generation = floorGlowGeneration
-        guard let image = Self.floorGlowImage(palette: palette) else { return }
-        Task { [weak self] in
-            guard let texture = try? await TextureResource(image: image, options: .init(semantic: .color)),
-                  let self, generation == self.floorGlowGeneration else { return }
-            var material = UnlitMaterial()
-            material.color = .init(tint: .white, texture: .init(texture))
-            material.blending = .transparent(opacity: 0.65)
-            self.floorGlow.model?.materials = [material]
-        }
-    }
-
-    /// Radial-faded 64×64 floor disc texture tinted by the song's palette (transparent at edges).
-    private static func floorGlowImage(palette: [SIMD3<Float>]) -> CGImage? {
-        let size = 64
-        var pixels = [UInt8](repeating: 0, count: size * size * 4)
-        let c0 = palette.first ?? SIMD3(0.35, 0.45, 0.9)
-        let c1 = palette.count > 1 ? palette[1] : c0
-        let half = Float(size - 1) * 0.5
-        for y in 0..<size {
-            for x in 0..<size {
-                let dx = (Float(x) - half) / half
-                let dy = (Float(y) - half) / half
-                let r = sqrt(dx * dx + dy * dy)
-                let falloff = max(0, 1 - r)
-                let ringAccent = exp(-pow((r - 0.52) / 0.16, 2)) * 0.35
-                let alpha = min(max(falloff * falloff * 0.72 + ringAccent * 0.4, 0), 1)
-                let color = (c0 * (1 - r * 0.5) + c1 * (r * 0.5)) * (0.42 + ringAccent)
-                // Premultiply RGB by alpha for CGImageAlphaInfo.premultipliedLast.
-                let i = (y * size + x) * 4
-                pixels[i] = UInt8(min(max(color.x * alpha, 0), 1) * 255)
-                pixels[i + 1] = UInt8(min(max(color.y * alpha, 0), 1) * 255)
-                pixels[i + 2] = UInt8(min(max(color.z * alpha, 0), 1) * 255)
-                pixels[i + 3] = UInt8(alpha * 255)
-            }
-        }
-        return pixels.withUnsafeMutableBytes { buffer in
-            CGContext(
-                data: buffer.baseAddress, width: size, height: size, bitsPerComponent: 8,
-                bytesPerRow: size * 4, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            )?.makeImage()
         }
     }
 

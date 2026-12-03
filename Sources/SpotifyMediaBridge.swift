@@ -225,6 +225,12 @@ final class SpotifyMediaBridge {
     private var lastArtworkURL: String?
     private var cachedArtwork: MPMediaItemArtwork?
     private var cachedArtworkImage: UIImage?
+    private var cachedLyricsLines: [String] = []
+    private var cachedCoverflowItems: [CoverflowItem] = []
+    private var cachedTracks: [SpotifyTrack] = []
+    private var lastNowPlayingSignature: String = ""
+    private var lastNowPlayingElapsed: Double = -1
+    private var lastNowPlayingTimestamp: Double = 0
     private var lastKnownDurationSeconds: Double = 0
     private var artworkTask: Task<Void, Never>?
     private var commandsRegistered = false
@@ -243,6 +249,12 @@ final class SpotifyMediaBridge {
         lastArtworkURL = nil
         cachedArtwork = nil
         cachedArtworkImage = nil
+        cachedLyricsLines = []
+        cachedCoverflowItems = []
+        cachedTracks = []
+        lastNowPlayingSignature = ""
+        lastNowPlayingElapsed = -1
+        lastNowPlayingTimestamp = 0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         onStateUpdate?(SpotifyPlaybackState(), nil)
     }
@@ -535,25 +547,37 @@ final class SpotifyMediaBridge {
         let repeatMode = (dict["repeatMode"] as? String) ?? "off"
         let isLiked = (dict["isLiked"] as? Bool) ?? false
         let hasLyrics = (dict["hasLyrics"] as? Bool) ?? false
-        let lyricsLines = (dict["lyricsLines"] as? [String]) ?? []
+        let lyricsLines: [String]
+        if let rawLyrics = dict["lyricsLines"] as? [String] {
+            cachedLyricsLines = rawLyrics
+            lyricsLines = rawLyrics
+        } else {
+            lyricsLines = cachedLyricsLines
+        }
         let activeLyricIndex = (dict["activeLyricIndex"] as? Int) ?? -1
-        let rawCoverflow = (dict["coverflowItems"] as? [[String: Any]]) ?? []
-        let coverflowItems: [CoverflowItem] = rawCoverflow.compactMap { item in
-            guard let title = item["title"] as? String, !title.isEmpty,
-                  let artworkURL = item["artworkURL"] as? String, !artworkURL.isEmpty,
-                  let href = item["href"] as? String, !href.isEmpty else {
-                return nil
+        let coverflowItems: [CoverflowItem]
+        if let rawCoverflow = dict["coverflowItems"] as? [[String: Any]] {
+            let parsed: [CoverflowItem] = rawCoverflow.compactMap { item in
+                guard let title = item["title"] as? String, !title.isEmpty,
+                      let artworkURL = item["artworkURL"] as? String, !artworkURL.isEmpty,
+                      let href = item["href"] as? String, !href.isEmpty else {
+                    return nil
+                }
+                let subtitle = (item["subtitle"] as? String) ?? ""
+                let kind = CoverflowKind(rawValue: (item["kind"] as? String) ?? "") ?? .other
+                return CoverflowItem(
+                    id: href,
+                    title: title,
+                    subtitle: subtitle,
+                    artworkURL: Self.upgradeArtworkURL(artworkURL),
+                    href: href,
+                    kind: kind
+                )
             }
-            let subtitle = (item["subtitle"] as? String) ?? ""
-            let kind = CoverflowKind(rawValue: (item["kind"] as? String) ?? "") ?? .other
-            return CoverflowItem(
-                id: href,
-                title: title,
-                subtitle: subtitle,
-                artworkURL: Self.upgradeArtworkURL(artworkURL),
-                href: href,
-                kind: kind
-            )
+            cachedCoverflowItems = parsed
+            coverflowItems = parsed
+        } else {
+            coverflowItems = cachedCoverflowItems
         }
         let positionText = (dict["positionText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
         let durationText = (dict["durationText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
@@ -565,19 +589,26 @@ final class SpotifyMediaBridge {
         let pageArtworkURL = Self.upgradeArtworkURL((dict["pageArtworkURL"] as? String) ?? "")
         let contextPath = (dict["contextPath"] as? String) ?? ""
         let contextIsGuess = (dict["contextIsGuess"] as? Bool) ?? true
-        let tracks: [SpotifyTrack] = ((dict["tracks"] as? [[String: Any]]) ?? []).compactMap { row in
-            guard let rowIndex = row["rowIndex"] as? Int,
-                  let title = row["title"] as? String, !title.isEmpty else { return nil }
-            return SpotifyTrack(
-                rowIndex: rowIndex,
-                title: title,
-                artist: (row["artist"] as? String) ?? "",
-                album: (row["album"] as? String) ?? "",
-                duration: (row["duration"] as? String) ?? "",
-                artworkURL: Self.upgradeArtworkURL((row["artworkURL"] as? String) ?? ""),
-                isLiked: (row["isLiked"] as? Bool) ?? false,
-                artistHref: (row["artistHref"] as? String) ?? ""
-            )
+        let tracks: [SpotifyTrack]
+        if let rawTracks = dict["tracks"] as? [[String: Any]] {
+            let parsed: [SpotifyTrack] = rawTracks.compactMap { row in
+                guard let rowIndex = row["rowIndex"] as? Int,
+                      let title = row["title"] as? String, !title.isEmpty else { return nil }
+                return SpotifyTrack(
+                    rowIndex: rowIndex,
+                    title: title,
+                    artist: (row["artist"] as? String) ?? "",
+                    album: (row["album"] as? String) ?? "",
+                    duration: (row["duration"] as? String) ?? "",
+                    artworkURL: Self.upgradeArtworkURL((row["artworkURL"] as? String) ?? ""),
+                    isLiked: (row["isLiked"] as? Bool) ?? false,
+                    artistHref: (row["artistHref"] as? String) ?? ""
+                )
+            }
+            cachedTracks = parsed
+            tracks = parsed
+        } else {
+            tracks = cachedTracks
         }
 
         let queueTracks: [SpotifyTrack] = ((dict["queueTracks"] as? [[String: Any]]) ?? []).compactMap { row in
@@ -723,6 +754,17 @@ final class SpotifyMediaBridge {
 
         guard !title.isEmpty else { return }
 
+        // Avoid synchronous 1-Hz XPC calls to mediaremoted (which stall @MainActor while re-serializing
+        // 640px artwork!). Only push MPNowPlayingInfoCenter when metadata/playState/artwork changes or user seeks.
+        let now = CFAbsoluteTimeGetCurrent()
+        let signature = "\(title)|\(artist)|\(album)|\(isPlaying)|\(Int(durationSeconds))|\(artworkURL)"
+        let predictedElapsed = lastNowPlayingElapsed + (isPlaying ? (now - lastNowPlayingTimestamp) : 0)
+        let seekJumped = lastNowPlayingElapsed < 0 || abs(positionSeconds - predictedElapsed) > 2.5
+        let needsNowPlayingPush = (signature != lastNowPlayingSignature) || seekJumped
+        let needsArtworkFetch = !artworkURL.isEmpty && artworkURL != lastArtworkURL
+
+        guard needsNowPlayingPush || needsArtworkFetch else { return }
+
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
             MPMediaItemPropertyArtist: artist,
@@ -734,15 +776,25 @@ final class SpotifyMediaBridge {
             info[MPMediaItemPropertyPlaybackDuration] = durationSeconds
         }
 
+        if needsNowPlayingPush {
+            lastNowPlayingSignature = signature
+            lastNowPlayingElapsed = positionSeconds
+            lastNowPlayingTimestamp = now
+        }
+
         if !artworkURL.isEmpty, artworkURL == lastArtworkURL, let cachedArtwork {
-            info[MPMediaItemPropertyArtwork] = cachedArtwork
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            if needsNowPlayingPush {
+                info[MPMediaItemPropertyArtwork] = cachedArtwork
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            }
             return
         }
 
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        if needsNowPlayingPush {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        }
 
-        guard !artworkURL.isEmpty, let url = URL(string: artworkURL) else { return }
+        guard needsArtworkFetch, let url = URL(string: artworkURL) else { return }
         lastArtworkURL = artworkURL
         artworkTask?.cancel()
         artworkTask = Task { [weak self] in
@@ -1835,17 +1887,33 @@ final class SpotifyMediaBridge {
             const queueTracks = readQueueTracks(pagePath);
             const artistPage = readArtistPage(pagePath);
 
+            // Delta-encode heavy arrays so 1-Hz playback progress ticks don't re-bridge 100+ objects over IPC!
+            const lyricsJSON = JSON.stringify(lyricsLines);
+            const coverflowJSON = JSON.stringify(coverflowItems);
+            const tracksJSON = JSON.stringify(tracks);
+            const sendLyrics = (lyricsJSON !== window.__visionLastLyricsJSON);
+            const sendCoverflow = (coverflowJSON !== window.__visionLastCoverflowJSON);
+            const sendTracks = (tracksJSON !== window.__visionLastTracksJSON);
+
             const payload = {
                 title, artist, album, contextName, contextPath, contextIsGuess, artworkURL,
                 isPlaying, isShuffled, repeatMode, isLiked,
-                hasLyrics, lyricsLines, activeLyricIndex, coverflowItems,
+                hasLyrics,
+                lyricsLines: sendLyrics ? lyricsLines : null,
+                activeLyricIndex,
+                coverflowItems: sendCoverflow ? coverflowItems : null,
                 positionText, durationText, positionSeconds: posSec, durationSeconds: durSec, progress, volume,
-                userName, isLoggedIn, pagePath, pageArtworkURL, tracks, isCollectingTracks, searchResults,
+                userName, isLoggedIn, pagePath, pageArtworkURL,
+                tracks: sendTracks ? tracks : null,
+                isCollectingTracks, searchResults,
                 queueTracks, artistPage, connectDevices: cachedConnectDevices, isPlayerReady
             };
             const serialized = JSON.stringify(payload);
             if (serialized === lastPayload) return;
             lastPayload = serialized;
+            if (sendLyrics) window.__visionLastLyricsJSON = lyricsJSON;
+            if (sendCoverflow) window.__visionLastCoverflowJSON = coverflowJSON;
+            if (sendTracks) window.__visionLastTracksJSON = tracksJSON;
 
             if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(messageHandlerName)) {
                 window.webkit.messageHandlers.\(messageHandlerName).postMessage(payload);
