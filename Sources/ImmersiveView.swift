@@ -430,7 +430,15 @@ private struct ImmersiveControls: View {
             HStack(spacing: 14) {
                 secondaryButton("shuffle", active: model.playback.isShuffled) { model.toggleShuffle() }
                 transportButton("backward.fill") { model.previousTrack() }
-                transportButton(model.isPlaying ? "pause.fill" : "play.fill", prominent: true) { model.togglePlayPause() }
+                if model.isStartingPlayback && !model.isPlaying {
+                    ProgressView()
+                        .tint(.black)
+                        .controlSize(.small)
+                        .frame(width: 54, height: 54)
+                        .background(Circle().fill(.white))
+                } else {
+                    transportButton(model.isPlaying ? "pause.fill" : "play.fill", prominent: true) { model.togglePlayPause() }
+                }
                 transportButton("forward.fill") { model.nextTrack() }
                 secondaryButton(model.playback.repeatMode == "track" ? "repeat.1" : "repeat", active: model.playback.repeatMode != "off") {
                     model.toggleRepeat()

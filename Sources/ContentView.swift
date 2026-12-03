@@ -23,22 +23,32 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            // Keep WKWebView mounted so audio & MediaBridge stay active seamlessly in all native views.
-            SpotifyWebView(model: model)
-                .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
-                .glassBackgroundEffect(
-                    in: RoundedRectangle(cornerRadius: 34, style: .continuous),
-                    displayMode: model.isFrameless ? .never : .always
-                )
-                .opacity(hideWebView ? 0.001 : 1.0)
-                .allowsHitTesting(!hideWebView)
+            // Keep WKWebView mounted at full desktop 1280×800 while hidden so Spotify never collapses its
+            // Connect/Play/Lyrics bar in Mini Player, and disable glassBackgroundEffect while hidden so
+            // visionOS never composites a competing glass layer behind MiniPlayerView on sleep/wake.
+            Color.clear
+                .overlay {
+                    SpotifyWebView(model: model, isPrimaryHost: true)
+                        .frame(
+                            width: hideWebView ? SpotifyWebViewModel.fullWindowSize.width : nil,
+                            height: hideWebView ? SpotifyWebViewModel.fullWindowSize.height : nil
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
+                        .glassBackgroundEffect(
+                            in: RoundedRectangle(cornerRadius: 34, style: .continuous),
+                            displayMode: (model.isFrameless || hideWebView) ? .never : .always
+                        )
+                        .opacity(hideWebView ? 0.001 : 1.0)
+                        .allowsHitTesting(!hideWebView)
+                }
+                .clipped()
 
             if model.isImmersiveOpen {
                 // Only the immersive space's own panel stays visible; the page keeps playing hidden.
                 EmptyView()
             } else if model.isMiniPlayer {
                 MiniPlayerView(model: model)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    .transition(.opacity)
             } else if model.isCoverflowMode {
                 CoverflowView(model: model)
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
@@ -210,11 +220,19 @@ struct ContentView: View {
                     Button {
                         model.togglePlayPause()
                     } label: {
-                        Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 52, height: 52)
-                            .contentShape(Circle())
+                        Group {
+                            if model.isStartingPlayback && !model.isPlaying {
+                                ProgressView()
+                                    .tint(.white)
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 22, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .frame(width: 52, height: 52)
+                        .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
@@ -548,6 +566,18 @@ struct ContentView: View {
             .padding(.vertical, 10)
             .glassBackgroundEffect(in: Capsule(), displayMode: model.isFrameless ? .never : .always)
             .padding(.top, 18)
+        }
+        .onAppear {
+            model.isMainWindowMounted = true
+            if model.isMiniPlayer {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(120))
+                    model.reconcileMainWindowVisibilityAndGeometry(force: false)
+                }
+            }
+        }
+        .onDisappear {
+            model.isMainWindowMounted = false
         }
         .alert("Sign Out & Clear Session?", isPresented: $showClearSessionAlert) {
             Button("Cancel", role: .cancel) {}

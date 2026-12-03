@@ -174,6 +174,8 @@ struct SpotifyPlaybackState: Equatable {
     var artistPage: SpotifyArtistPage?
     /// Spotify Connect devices last discovered by `__visionScanDevices`.
     var connectDevices: [SpotifyConnectDevice] = []
+    /// True once Spotify's Play/Pause button is mounted and enabled in the DOM.
+    var isPlayerReady: Bool = false
 
     var formattedLabel: String? {
         if !title.isEmpty && !artist.isEmpty {
@@ -196,6 +198,8 @@ final class SpotifyMediaBridge {
     private var commandsRegistered = false
 
     var onStateUpdate: ((SpotifyPlaybackState, UIImage?) -> Void)?
+    var onPlayRecoveryNeeded: ((String) -> Void)?
+    var onRemotePlayRequested: ((Bool?) -> Void)?
 
     func attach(to webView: WKWebView) {
         self.webView = webView
@@ -215,6 +219,14 @@ final class SpotifyMediaBridge {
 
     func togglePlayPause() {
         triggerPlayPause(desiredPlaying: nil)
+    }
+
+    func play() {
+        triggerPlayPause(desiredPlaying: true)
+    }
+
+    func pause() {
+        triggerPlayPause(desiredPlaying: false)
     }
 
     func nextTrack() {
@@ -471,6 +483,14 @@ final class SpotifyMediaBridge {
     func handleScriptMessage(_ body: Any) {
         guard let dict = body as? [String: Any] else { return }
 
+        if let event = dict["event"] as? String {
+            if event == "playRecoveryNeeded" {
+                let reason = (dict["reason"] as? String) ?? "unknown"
+                onPlayRecoveryNeeded?(reason)
+            }
+            return
+        }
+
         let title = (dict["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let artist = (dict["artist"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let album = (dict["album"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -649,7 +669,8 @@ final class SpotifyMediaBridge {
             searchResults: searchResults,
             queueTracks: queueTracks,
             artistPage: artistPage,
-            connectDevices: connectDevices
+            connectDevices: connectDevices,
+            isPlayerReady: (dict["isPlayerReady"] as? Bool) ?? false
         )
 
         onStateUpdate?(state, artworkURL == lastArtworkURL ? cachedArtworkImage : nil)
@@ -709,7 +730,11 @@ final class SpotifyMediaBridge {
         center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in
             Task { @MainActor in
-                self?.triggerPlayPause(desiredPlaying: true)
+                if let handler = self?.onRemotePlayRequested {
+                    handler(true)
+                } else {
+                    self?.triggerPlayPause(desiredPlaying: true)
+                }
             }
             return .success
         }
@@ -717,7 +742,11 @@ final class SpotifyMediaBridge {
         center.pauseCommand.isEnabled = true
         center.pauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in
-                self?.triggerPlayPause(desiredPlaying: false)
+                if let handler = self?.onRemotePlayRequested {
+                    handler(false)
+                } else {
+                    self?.triggerPlayPause(desiredPlaying: false)
+                }
             }
             return .success
         }
@@ -725,7 +754,11 @@ final class SpotifyMediaBridge {
         center.togglePlayPauseCommand.isEnabled = true
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
             Task { @MainActor in
-                self?.triggerPlayPause(desiredPlaying: nil)
+                if let handler = self?.onRemotePlayRequested {
+                    handler(nil)
+                } else {
+                    self?.triggerPlayPause(desiredPlaying: nil)
+                }
             }
             return .success
         }
@@ -759,52 +792,27 @@ final class SpotifyMediaBridge {
     }
 
     private func triggerPlayPause(desiredPlaying: Bool?) {
-        let js: String
+        let mode: String
         switch desiredPlaying {
-        case true?:
-            js = """
-            (function() {
-                \(Self.clickHelperJS)
-                const btn = document.querySelector('button[data-testid="control-button-playpause"]');
-                if (!btn) return;
-                const label = (btn.getAttribute('aria-label') || '').toLowerCase();
-                if (label.includes('play')) __visionClick(btn);
-            })();
-            """
-        case false?:
-            js = """
-            (function() {
-                \(Self.clickHelperJS)
-                const btn = document.querySelector('button[data-testid="control-button-playpause"]');
-                if (!btn) return;
-                const label = (btn.getAttribute('aria-label') || '').toLowerCase();
-                if (label.includes('pause')) __visionClick(btn);
-            })();
-            """
-        case nil:
-            js = """
-            (function() {
-                \(Self.clickHelperJS)
-                const btn = document.querySelector('button[data-testid="control-button-playpause"]');
-                if (!btn) return;
-                const before = (btn.getAttribute('aria-label') || '').toLowerCase();
-                __visionClick(btn);
-                // If Spotify Connect dropped after visionOS sleep, re-claim this browser and retry once.
-                setTimeout(async () => {
-                    const after = (btn.getAttribute('aria-label') || '').toLowerCase();
-                    if (after === before && before.includes('play')) {
-                        if (window.__visionClaimPlayback) {
-                            await window.__visionClaimPlayback();
-                            const retryBtn = document.querySelector('button[data-testid="control-button-playpause"]');
-                            if (retryBtn && (retryBtn.getAttribute('aria-label') || '').toLowerCase().includes('play')) {
-                                __visionClick(retryBtn);
-                            }
-                        }
-                    }
-                }, 650);
-            })();
-            """
+        case true?: mode = "play"
+        case false?: mode = "pause"
+        case nil: mode = "toggle"
         }
+        let js = """
+        (function() {
+            if (window.__visionPlayPause) {
+                window.__visionPlayPause('\(mode)');
+                return;
+            }
+            \(Self.clickHelperJS)
+            const btn = document.querySelector('button[data-testid="control-button-playpause"]');
+            if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
+            const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+            if ('\(mode)' === 'play' && !label.includes('play')) return;
+            if ('\(mode)' === 'pause' && !label.includes('pause')) return;
+            __visionClick(btn);
+        })();
+        """
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
@@ -936,38 +944,132 @@ final class SpotifyMediaBridge {
             el.click();
         }
 
-        // Spotify Connect: open the device picker (verified: "Connect to a device" button toggles a side
-        // panel of [data-testid="device-picker-row-sidepanel"] rows; the first row is the current device,
-        // titled by #listrow-title-device-picker-header). If another device is current, click the
-        // "This web browser" row to transfer playback here, then toggle the panel closed again.
-        window.__visionClaimPlayback = async function() {
-            const log = (message) => (window.__visionLog = window.__visionLog || []).push('claim playback: ' + message);
-            const connect = await waitFor(() => document.querySelector('button[aria-label="Connect to a device"]'), 15000);
-            if (!connect) return log('no Connect button');
-            pageClick(connect);
-            const rows = await waitFor(() => {
-                const found = document.querySelectorAll('[data-testid="device-picker-row-sidepanel"]');
-                return found.length ? found : null;
-            }, 5000);
-            let result = 'device picker did not open';
-            if (rows) {
-                const current = document.getElementById('listrow-title-device-picker-header');
-                if (current && /^this web browser$/i.test(current.textContent.trim())) {
-                    result = 'already playing here';
-                } else {
-                    const mine = Array.from(rows).find(row => !row.querySelector('#listrow-title-device-picker-header')
-                        && /this web browser/i.test(row.textContent || ''));
-                    if (mine) {
-                        pageClick(mine.querySelector('[data-encore-id="listRowTitle"]') || mine);
-                        await new Promise(r => setTimeout(r, 1200));
-                        result = 'switched from ' + (current ? current.textContent.trim() : 'another device');
+        function findConnectButton() {
+            return document.querySelector('button[data-testid="control-button-connect"]')
+                || document.querySelector('button[aria-label="Connect to a device"]')
+                || document.querySelector('button[aria-label*="Connect" i]')
+                || document.querySelector('footer[data-testid="now-playing-bar"] button[aria-label*="device" i]');
+        }
+
+        function postBridgeEvent(eventName, detail) {
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(messageHandlerName)) {
+                window.webkit.messageHandlers.\(messageHandlerName).postMessage(Object.assign({ event: eventName }, detail || {}));
+            }
+        }
+
+        // Spotify Connect: open the device picker (verified: Connect button toggles a side panel of
+        // [data-testid="device-picker-row-sidepanel"] rows; the first row is the current device,
+        // titled by #listrow-title-device-picker-header). Serialized so concurrent wake + play calls
+        // never double-click and close the panel on each other.
+        let claimInFlight = null;
+        window.__visionClaimPlayback = function() {
+            if (claimInFlight) return claimInFlight;
+            claimInFlight = (async function() {
+                const log = (message) => (window.__visionLog = window.__visionLog || []).push('claim playback: ' + message);
+                const connect = await waitFor(() => findConnectButton(), 12000);
+                if (!connect) return log('no Connect button');
+                const alreadyOpen = !!document.querySelector('[data-testid="device-picker-row-sidepanel"]');
+                if (!alreadyOpen) pageClick(connect);
+                const rows = await waitFor(() => {
+                    const found = document.querySelectorAll('[data-testid="device-picker-row-sidepanel"]');
+                    return found.length ? found : null;
+                }, 5000);
+                let result = 'device picker did not open';
+                if (rows) {
+                    const current = document.getElementById('listrow-title-device-picker-header');
+                    if (current && /this web browser|web player/i.test(current.textContent.trim())) {
+                        result = 'already playing here';
                     } else {
-                        result = 'this browser not listed';
+                        const mine = Array.from(rows).find(row => !row.querySelector('#listrow-title-device-picker-header')
+                            && /this web browser|web player/i.test(row.textContent || ''));
+                        if (mine) {
+                            pageClick(mine.querySelector('[data-encore-id="listRowTitle"]') || mine);
+                            await new Promise(r => setTimeout(r, 1200));
+                            result = 'switched from ' + (current ? current.textContent.trim() : 'another device');
+                        } else {
+                            result = 'this browser not listed';
+                        }
                     }
                 }
+                if (document.querySelector('[data-testid="device-picker-row-sidepanel"]')) pageClick(connect);
+                log(result);
+            })().finally(() => {
+                claimInFlight = null;
+            });
+            return claimInFlight;
+        };
+
+        // Resilient Play/Pause controller: handles post-sleep Connect drop, snap-back stalls, and dead WebSockets.
+        let playAttemptSeq = 0;
+        window.__visionPlayPause = async function(mode) {
+            const seq = ++playAttemptSeq;
+            const getBtn = () => document.querySelector('button[data-testid="control-button-playpause"]');
+            const isBtnEnabled = (b) => !!(b && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+            const isNowPlaying = () => {
+                const b = getBtn();
+                return !!(b && (b.getAttribute('aria-label') || '').toLowerCase().includes('pause'));
+            };
+
+            let btn = getBtn();
+            if (!isBtnEnabled(btn)) {
+                if (mode === 'pause') return;
+                btn = await waitFor(() => {
+                    const candidate = getBtn();
+                    return isBtnEnabled(candidate) ? candidate : null;
+                }, 2500);
+                if (seq !== playAttemptSeq) return;
+                if (!isBtnEnabled(btn)) {
+                    if (navigator.onLine) postBridgeEvent('playRecoveryNeeded', { reason: 'button-unavailable' });
+                    return;
+                }
             }
-            if (document.querySelector('[data-testid="device-picker-row-sidepanel"]')) pageClick(connect);
-            log(result);
+
+            const beforeLabel = (btn.getAttribute('aria-label') || '').toLowerCase();
+            const currentlyPlaying = beforeLabel.includes('pause');
+            if (mode === 'play' && currentlyPlaying) return;
+            if (mode === 'pause' && !currentlyPlaying) return;
+
+            pageClick(btn);
+            scheduleRead();
+
+            // Pausing needs no retry/recovery loop.
+            if (currentlyPlaying) return;
+
+            // Stage 1: Verify playback actually started and didn't immediately snap back (dead DRM/WS after sleep).
+            await new Promise(r => setTimeout(r, 750));
+            if (seq !== playAttemptSeq) return;
+
+            if (isNowPlaying()) {
+                await new Promise(r => setTimeout(r, 1250));
+                if (seq !== playAttemptSeq) return;
+                if (isNowPlaying()) return;
+            }
+
+            // Stage 2: Re-claim Spotify Connect for this browser and retry Play once.
+            if (window.__visionClaimPlayback) {
+                await window.__visionClaimPlayback();
+                if (seq !== playAttemptSeq) return;
+            }
+            if (!isNowPlaying()) {
+                const retryBtn = getBtn();
+                if (isBtnEnabled(retryBtn) && !(retryBtn.getAttribute('aria-label') || '').toLowerCase().includes('pause')) {
+                    pageClick(retryBtn);
+                    scheduleRead();
+                }
+            }
+
+            await new Promise(r => setTimeout(r, 1200));
+            if (seq !== playAttemptSeq) return;
+            if (isNowPlaying()) {
+                await new Promise(r => setTimeout(r, 900));
+                if (seq !== playAttemptSeq) return;
+                if (isNowPlaying()) return;
+            }
+
+            // Stage 3: Still stalled after Connect claim — ask Swift to self-heal (reload + auto-play).
+            if (navigator.onLine && seq === playAttemptSeq) {
+                postBridgeEvent('playRecoveryNeeded', { reason: 'stalled-after-claim' });
+            }
         };
 
         // Scroll the (virtualized) tracklist top to bottom so every row is rendered once and cached.
@@ -1074,7 +1176,7 @@ final class SpotifyMediaBridge {
 
         let cachedConnectDevices = [];
         window.__visionScanDevices = async function() {
-            const connect = document.querySelector('button[aria-label="Connect to a device"]');
+            const connect = findConnectButton();
             if (!connect) return;
             const wasOpen = !!document.querySelector('[data-testid="device-picker-row-sidepanel"]');
             if (!wasOpen) pageClick(connect);
@@ -1103,7 +1205,7 @@ final class SpotifyMediaBridge {
 
         window.__visionSelectDevice = async function(targetName) {
             if (!targetName) return;
-            const connect = document.querySelector('button[aria-label="Connect to a device"]');
+            const connect = findConnectButton();
             if (!connect) return;
             const wasOpen = !!document.querySelector('[data-testid="device-picker-row-sidepanel"]');
             if (!wasOpen) pageClick(connect);
@@ -1347,6 +1449,7 @@ final class SpotifyMediaBridge {
             const playPauseBtn = document.querySelector('button[data-testid="control-button-playpause"]');
             const playLabel = (playPauseBtn && playPauseBtn.getAttribute('aria-label') || '').toLowerCase();
             const isPlaying = playLabel.includes('pause');
+            const isPlayerReady = !!(playPauseBtn && !playPauseBtn.disabled && playPauseBtn.getAttribute('aria-disabled') !== 'true');
 
             const bar = document.querySelector('footer[data-testid="now-playing-bar"], .Root__now-playing-bar') || document;
 
@@ -1553,7 +1656,7 @@ final class SpotifyMediaBridge {
                 hasLyrics, lyricsLines, activeLyricIndex, coverflowItems,
                 positionText, durationText, positionSeconds: posSec, durationSeconds: durSec, progress, volume,
                 userName, isLoggedIn, pagePath, tracks, isCollectingTracks, searchResults,
-                queueTracks, artistPage, connectDevices: cachedConnectDevices
+                queueTracks, artistPage, connectDevices: cachedConnectDevices, isPlayerReady
             };
             const serialized = JSON.stringify(payload);
             if (serialized === lastPayload) return;

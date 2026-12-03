@@ -35,6 +35,7 @@ final class SpotifyWebViewModel: ObservableObject {
         static let immersiveLyrics = "VisionSpotify.immersive.lyrics"
         static let immersiveVizMode = "VisionSpotify.immersive.vizMode"
         static let audioSpatialMode = "VisionSpotify.audioSpatialMode"
+        static let isMiniPlayer = "VisionSpotify.isMiniPlayer"
     }
 
     static let floatingMiniWindowID = "floating-mini"
@@ -69,13 +70,23 @@ final class SpotifyWebViewModel: ObservableObject {
     @Published var canGoBack = false
     @Published var canGoForward = false
     @Published var isLoading = false
-    @Published var isMiniPlayer = false
+    @Published var isMiniPlayer: Bool = UserDefaults.standard.bool(forKey: DefaultsKey.isMiniPlayer) {
+        didSet {
+            UserDefaults.standard.set(isMiniPlayer, forKey: DefaultsKey.isMiniPlayer)
+        }
+    }
     @Published var isCoverflowMode = false
     @Published var isKaraokeMode = false
     @Published var isLyricsMode = false
     @Published var activeTab: SpotifyTab = .home
     @Published var playback = SpotifyPlaybackState()
     @Published var cachedCoverflowItems: [CoverflowItem] = []
+    /// True while waking/reconnecting Spotify to fulfill a Play tap (shows spinner on Play button).
+    @Published private(set) var isStartingPlayback = false
+    /// Tracks whether the main `ContentView` window is mounted so detached windows can adopt `WKWebView` if closed.
+    @Published var isMainWindowMounted = false
+    /// Weak reference to the main `ContentView` scene so `applyWindowGeometry` never resizes detached windows.
+    weak var mainWindowScene: UIWindowScene?
 
     // MARK: Native Apple Music library (default surface; the Spotify page runs hidden underneath)
 
@@ -203,7 +214,7 @@ final class SpotifyWebViewModel: ObservableObject {
             }
             guard !Task.isCancelled, let self else { return }
             if self.isPlaying {
-                self.mediaBridge.togglePlayPause()
+                self.mediaBridge.pause()
             }
             self.sleepTimerTask = nil
         }
@@ -229,19 +240,128 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     private var lastResumeCheck: Date = .distantPast
+    private var backgroundedAt: Date?
+    private var wasPlayingBeforeInterruption = false
+    private var needsWakeRecoveryWhenOnline = false
+    private var pendingAutoPlayDeadline: Date?
+    private var lastAutoReloadForPlay: Date = .distantPast
+    private var startingPlaybackTimeoutTask: Task<Void, Never>?
+    private var wakeVerifyTask: Task<Void, Never>?
+    private var notificationTokens: [NSObjectProtocol] = []
 
-    /// Called when the app returns to `.active` after visionOS sleep/backgrounding.
-    /// Ensures the hidden WKWebView process is alive and Spotify Connect is re-claimed so Play/Pause always works.
+    /// Configures and activates the shared playback `AVAudioSession`. Safe to call repeatedly on wake or before play.
+    func configureAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setActive(true)
+        } catch {
+            debugLog("Failed to configure AVAudioSession: \(error.localizedDescription)")
+        }
+    }
+
+    func handleAppDidEnterBackground() {
+        backgroundedAt = Date()
+    }
+
+    /// Called when the app or any window returns to `.active` after visionOS sleep/backgrounding.
+    /// Repairs audio session, rescues stuck immersive/mini-player geometry, and verifies Spotify WebView liveness.
     func handleAppBecameActive() {
-        guard Date().timeIntervalSince(lastResumeCheck) > 2.0 else { return }
+        guard Date().timeIntervalSince(lastResumeCheck) > 1.5 else { return }
         lastResumeCheck = Date()
-        guard let webView else { return }
 
-        webView.evaluateJavaScript("Boolean(window.__visionSpotifyMediaBridgeInstalled && document.querySelector('button[data-testid=\"control-button-playpause\"]'))") { [weak self] result, error in
+        configureAudioSession()
+        applyAudioSpatialMode()
+
+        let sleepDuration = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
+        backgroundedAt = nil
+
+        // Rescue stuck `isImmersiveOpen` (visionOS can dismiss ImmersiveSpace during sleep without firing onDisappear,
+        // which would otherwise leave ContentView stuck rendering EmptyView() — an invisible window).
+        wakeVerifyTask?.cancel()
+        wakeVerifyTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self else { return }
+
+            self.reconcileImmersiveStateOnWake()
+            self.reconcileMainWindowVisibilityAndGeometry()
+
+            if self.isOffline {
+                self.needsWakeRecoveryWhenOnline = true
+                self.debugLog("Wake check: offline, deferring Spotify recovery until Wi-Fi reconnects")
+                return
+            }
+
+            self.probeWebViewHealthOnWake(sleepDuration: sleepDuration)
+        }
+    }
+
+    private func reconcileImmersiveStateOnWake() {
+        guard isImmersiveOpen else { return }
+        let hasActiveImmersiveScene = UIApplication.shared.connectedScenes.contains { scene in
+            scene.session.role.rawValue.localizedCaseInsensitiveContains("immersive")
+                && (scene.activationState == .foregroundActive || scene.activationState == .foregroundInactive)
+        }
+        if !hasActiveImmersiveScene {
+            debugLog("Wake check: ImmersiveSpace was dismissed during sleep — restoring main window")
+            isImmersiveOpen = false
+        }
+    }
+
+    /// Ensures the main window is visible and matches `isMiniPlayer` geometry if visionOS reset/corrupted it on wake,
+    /// without nudging windows whose size is already close to expected.
+    func reconcileMainWindowVisibilityAndGeometry(force: Bool = false) {
+        guard let scene = mainWindowScene ?? webView?.window?.windowScene else { return }
+        for window in scene.windows {
+            if window.isHidden { window.isHidden = false }
+            if window.alpha < 0.99 { window.alpha = 1.0 }
+        }
+        let current = scene.coordinateSpace.bounds.size
+        let drifted: Bool
+        if isMiniPlayer {
+            let target = isKaraokeMode ? Self.karaokeWindowSize : Self.miniPlayerWindowSize
+            drifted = abs(current.width - target.width) > 48 || abs(current.height - target.height) > 48
+        } else {
+            // Only rescue Full Player if visionOS collapsed it below its minimum usable size (e.g. stuck at Mini Player size);
+            // preserve any custom size the user deliberately chose.
+            drifted = current.width < Self.fullWindowMinSize.width - 20 || current.height < Self.fullWindowMinSize.height - 20
+        }
+        if force || drifted {
+            applyWindowGeometry(miniPlayer: isMiniPlayer, karaoke: isMiniPlayer && isKaraokeMode)
+        }
+    }
+
+    private func probeWebViewHealthOnWake(sleepDuration: TimeInterval) {
+        guard let webView else { return }
+        let js = """
+        (function() {
+            const btn = document.querySelector('button[data-testid="control-button-playpause"]');
+            const bodyText = (document.body && document.body.innerText) ? document.body.innerText.trim() : '';
+            const hasError = /something went wrong|couldn't load|reload page|no internet connection/i.test(bodyText)
+                && !btn;
+            return {
+                bridge: Boolean(window.__visionSpotifyMediaBridgeInstalled),
+                ready: document.readyState || '',
+                hasBtn: Boolean(btn),
+                btnEnabled: Boolean(btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true'),
+                hasError: Boolean(hasError),
+                textLen: bodyText.length
+            };
+        })();
+        """
+        webView.evaluateJavaScript(js) { [weak self] result, error in
             Task { @MainActor in
                 guard let self else { return }
-                if error != nil || (result as? Bool) != true {
-                    self.debugLog("Resume check: WebView unresponsive — reloading Spotify")
+                let info = result as? [String: Any]
+                let bridge = (info?["bridge"] as? Bool) ?? false
+                let hasBtn = (info?["hasBtn"] as? Bool) ?? false
+                let btnEnabled = (info?["btnEnabled"] as? Bool) ?? false
+                let hasError = (info?["hasError"] as? Bool) ?? false
+                let textLen = (info?["textLen"] as? Int) ?? 0
+
+                let longSleepStale = sleepDuration > 900 && !self.isPlaying && !btnEnabled
+                if error != nil || !bridge || !hasBtn || hasError || textLen < 40 || longSleepStale {
+                    self.debugLog("Wake check: WebView stale/unresponsive (err=\(error != nil), bridge=\(bridge), hasBtn=\(hasBtn), errScreen=\(hasError), sleep=\(Int(sleepDuration))s) — reloading Spotify")
                     self.didClaimPlayback = false
                     webView.reload()
                 } else if !self.isPlaying {
@@ -249,6 +369,58 @@ final class SpotifyWebViewModel: ObservableObject {
                     self.mediaBridge.claimPlayback()
                 }
             }
+        }
+    }
+
+    private func beginStartingPlaybackFeedback() {
+        isStartingPlayback = true
+        startingPlaybackTimeoutTask?.cancel()
+        startingPlaybackTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard !Task.isCancelled, let self else { return }
+            self.isStartingPlayback = false
+        }
+    }
+
+    private func clearPendingAutoPlay() {
+        pendingAutoPlayDeadline = nil
+        isStartingPlayback = false
+        startingPlaybackTimeoutTask?.cancel()
+        startingPlaybackTimeoutTask = nil
+    }
+
+    private func triggerPlayRecoveryReload(reason: String) {
+        guard !isOffline, playback.isLoggedIn, let webView else {
+            clearPendingAutoPlay()
+            return
+        }
+        guard Date().timeIntervalSince(lastAutoReloadForPlay) > 20 else {
+            debugLog("Play recovery skipped (cooldown active, reason=\(reason))")
+            clearPendingAutoPlay()
+            return
+        }
+        lastAutoReloadForPlay = Date()
+        pendingAutoPlayDeadline = Date().addingTimeInterval(20)
+        didClaimPlayback = false
+        beginStartingPlaybackFeedback()
+        debugLog("Play recovery (\(reason)): reloading Spotify and queuing auto-play")
+        webView.reload()
+    }
+
+    func fulfillPendingAutoPlayIfReady(state: SpotifyPlaybackState) {
+        guard let deadline = pendingAutoPlayDeadline else { return }
+        if Date() > deadline {
+            clearPendingAutoPlay()
+            return
+        }
+        guard state.isLoggedIn, state.isPlayerReady, !state.isPlaying else { return }
+        // Consume once so we don't fire duplicate play attempts.
+        pendingAutoPlayDeadline = nil
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard let self, !self.isPlaying else { return }
+            self.configureAudioSession()
+            self.mediaBridge.play()
         }
     }
 
@@ -295,8 +467,72 @@ final class SpotifyWebViewModel: ObservableObject {
         }
     }
 
-    weak var webView: WKWebView?
+    private var ownedWebView: WKWebView?
+    private var webCoordinator: SpotifyWebViewCoordinator?
+    var webView: WKWebView? { ownedWebView }
     let mediaBridge = SpotifyMediaBridge()
+
+    /// Creates and retains the single shared `WKWebView` for the entire app lifetime so SwiftUI
+    /// window/scene rebuilds on wake or closing the main window while detached Mini Player is open
+    /// never tear down Spotify or interrupt playback.
+    func ensureWebView() -> WKWebView {
+        if let existing = ownedWebView {
+            return existing
+        }
+        let coordinator = SpotifyWebViewCoordinator(model: self)
+        self.webCoordinator = coordinator
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.allowsInlineMediaPlayback = true
+        config.allowsAirPlayForMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+
+        let userScript = WKUserScript(
+            source: SpotifyWebView.makeLiquidGlassInjectorScript(
+                glassEnabled: isGlassMode,
+                lyricsEnabled: isLyricsMode,
+                framelessEnabled: isFrameless
+            ),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(userScript)
+
+        let mediaObserverScript = WKUserScript(
+            source: SpotifyMediaBridge.metadataObserverScriptSource,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(mediaObserverScript)
+        config.userContentController.add(coordinator, name: SpotifyMediaBridge.messageHandlerName)
+
+        let prefs = WKWebpagePreferences()
+        prefs.allowsContentJavaScript = true
+        prefs.preferredContentMode = .desktop
+        config.defaultWebpagePreferences = prefs
+
+        let webView = WKWebView(frame: CGRect(origin: .zero, size: Self.fullWindowSize), configuration: config)
+        webView.customUserAgent = SpotifyWebViewModel.desktopUserAgent
+        webView.isInspectable = true
+        webView.navigationDelegate = coordinator
+        webView.uiDelegate = coordinator
+        webView.allowsBackForwardNavigationGestures = true
+        webView.pageZoom = CGFloat(pageZoom)
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.scrollView.bounces = false
+        webView.scrollView.alwaysBounceVertical = false
+        webView.scrollView.alwaysBounceHorizontal = false
+        webView.scrollView.showsHorizontalScrollIndicator = false
+
+        coordinator.observeTitle(of: webView)
+        self.ownedWebView = webView
+        self.mediaBridge.attach(to: webView)
+        webView.load(URLRequest(url: initialURL))
+        return webView
+    }
 
     init() {
         let savedZoom = UserDefaults.standard.double(forKey: DefaultsKey.pageZoom)
@@ -338,10 +574,33 @@ final class SpotifyWebViewModel: ObservableObject {
                     self.nowPlaying = label
                 }
             }
+            // Clear playback-starting spinner as soon as Spotify confirms playback began.
+            if state.isPlaying && (self.isStartingPlayback || self.pendingAutoPlayDeadline != nil) {
+                self.clearPendingAutoPlay()
+            }
             // Once per launch, as soon as the signed-in page is up: play here, not on another device.
             if !self.didClaimPlayback, state.isLoggedIn, !state.pagePath.isEmpty {
                 self.didClaimPlayback = true
                 self.mediaBridge.claimPlayback()
+            }
+            // Fulfill queued auto-play if the user tapped Play during startup or post-sleep reload.
+            self.fulfillPendingAutoPlayIfReady(state: state)
+        }
+
+        mediaBridge.onPlayRecoveryNeeded = { [weak self] reason in
+            self?.triggerPlayRecoveryReload(reason: reason)
+        }
+
+        mediaBridge.onRemotePlayRequested = { [weak self] desired in
+            guard let self else { return }
+            switch desired {
+            case true?:
+                self.requestPlay()
+            case false?:
+                self.clearPendingAutoPlay()
+                self.mediaBridge.pause()
+            case nil:
+                self.togglePlayPause()
             }
         }
 
@@ -358,15 +617,91 @@ final class SpotifyWebViewModel: ObservableObject {
             let offline = (path.status != .satisfied)
             Task { @MainActor in
                 guard let self, self.isOffline != offline else { return }
+                let cameBackOnline = self.isOffline && !offline
                 self.isOffline = offline
+                if cameBackOnline && (self.needsWakeRecoveryWhenOnline || self.pendingAutoPlayDeadline != nil) {
+                    self.needsWakeRecoveryWhenOnline = false
+                    self.debugLog("Network reconnected — running deferred wake recovery")
+                    self.probeWebViewHealthOnWake(sleepDuration: 0)
+                }
             }
         }
         pathMonitor.start(queue: DispatchQueue(label: "com.local.visionspotify.network"))
+
+        configureAudioSession()
         applyAudioSpatialMode()
+        registerLifecycleObservers()
+    }
+
+    private func registerLifecycleObservers() {
+        let nc = NotificationCenter.default
+
+        notificationTokens.append(nc.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleAppBecameActive()
+            }
+        })
+
+        notificationTokens.append(nc.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleAppDidEnterBackground()
+            }
+        })
+
+        notificationTokens.append(nc.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            let rawType = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let rawOptions = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+            Task { @MainActor in
+                guard let self, let rawType,
+                      let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+                switch type {
+                case .began:
+                    self.wasPlayingBeforeInterruption = self.isPlaying
+                case .ended:
+                    self.configureAudioSession()
+                    self.applyAudioSpatialMode()
+                    let options = rawOptions.map { AVAudioSession.InterruptionOptions(rawValue: $0) } ?? []
+                    if options.contains(.shouldResume) && self.wasPlayingBeforeInterruption {
+                        self.wasPlayingBeforeInterruption = false
+                        self.requestPlay()
+                    }
+                @unknown default:
+                    break
+                }
+            }
+        })
+
+        notificationTokens.append(nc.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.debugLog("AVAudioSession media services reset — reconfiguring audio")
+                self.configureAudioSession()
+                self.applyAudioSpatialMode()
+            }
+        })
     }
 
     deinit {
         pathMonitor.cancel()
+        for token in notificationTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
     }
 
     func setAudioSpatialMode(_ mode: AudioSpatialMode) {
@@ -727,7 +1062,31 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     func togglePlayPause() {
-        mediaBridge.togglePlayPause()
+        configureAudioSession()
+        if isPlaying {
+            clearPendingAutoPlay()
+            mediaBridge.pause()
+            return
+        }
+        requestPlay()
+    }
+
+    func requestPlay() {
+        configureAudioSession()
+        if isOffline {
+            clearPendingAutoPlay()
+            return
+        }
+        beginStartingPlaybackFeedback()
+        _ = ensureWebView()
+        if isLoading || !playback.isPlayerReady {
+            pendingAutoPlayDeadline = Date().addingTimeInterval(20)
+            if !isLoading && !playback.isPlayerReady && playback.isLoggedIn {
+                triggerPlayRecoveryReload(reason: "not-ready-on-play")
+            }
+            return
+        }
+        mediaBridge.play()
     }
 
     func nextTrack() {
@@ -890,8 +1249,9 @@ final class SpotifyWebViewModel: ObservableObject {
             minSize = Self.fullWindowMinSize
         }
 
-        let scene = webView?.window?.windowScene
-            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        // Only resize the main ContentView scene — never accidentally resize a detached floating window.
+        let scene = mainWindowScene
+            ?? (isMainWindowMounted ? webView?.window?.windowScene : nil)
         if let windowScene = scene {
             let preferences = UIWindowScene.GeometryPreferences.Vision(size: targetSize)
             preferences.minimumSize = minSize
@@ -951,6 +1311,14 @@ final class SpotifyWebViewModel: ObservableObject {
         }
     }
 
+    func handleWebContentProcessTerminated(_ webView: WKWebView) {
+        debugLog("WKWebView WebContent process terminated — reloading Spotify")
+        didClaimPlayback = false
+        playback.isPlaying = false
+        playback.isPlayerReady = false
+        webView.reload()
+    }
+
     func updateNowPlaying(from title: String?) {
         guard let raw = title?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return
@@ -965,10 +1333,47 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 }
 
+final class WebViewHostContainer: UIView {
+    weak var model: SpotifyWebViewModel?
+    var isPrimaryHost: Bool = true
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let model else { return }
+        if isPrimaryHost, let scene = window?.windowScene {
+            model.mainWindowScene = scene
+            if model.isMiniPlayer {
+                Task { @MainActor in
+                    model.reconcileMainWindowVisibilityAndGeometry(force: false)
+                }
+            }
+        }
+        attachSharedWebViewIfOwner()
+    }
+
+    func attachSharedWebViewIfOwner() {
+        guard let model else { return }
+        guard isPrimaryHost || !model.isMainWindowMounted else { return }
+        let webView = model.ensureWebView()
+        if webView.superview !== self {
+            webView.removeFromSuperview()
+            webView.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(webView)
+            NSLayoutConstraint.activate([
+                webView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                webView.trailingAnchor.constraint(equalTo: trailingAnchor),
+                webView.topAnchor.constraint(equalTo: topAnchor),
+                webView.bottomAnchor.constraint(equalTo: bottomAnchor)
+            ])
+        }
+    }
+}
+
 struct SpotifyWebView: UIViewRepresentable {
     @ObservedObject var model: SpotifyWebViewModel
+    var isPrimaryHost: Bool = true
 
-    private static func makeLiquidGlassInjectorScript(glassEnabled: Bool, lyricsEnabled: Bool, framelessEnabled: Bool) -> String {
+    static func makeLiquidGlassInjectorScript(glassEnabled: Bool, lyricsEnabled: Bool, framelessEnabled: Bool) -> String {
         let css: String
         if let url = Bundle.main.url(forResource: "liquid-glass", withExtension: "css"),
            let loaded = try? String(contentsOf: url, encoding: .utf8) {
@@ -1017,163 +1422,124 @@ struct SpotifyWebView: UIViewRepresentable {
         """
     }
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(model: model)
+    func makeUIView(context: Context) -> WebViewHostContainer {
+        let container = WebViewHostContainer(frame: .zero)
+        container.backgroundColor = .clear
+        container.isOpaque = false
+        container.model = model
+        container.isPrimaryHost = isPrimaryHost
+        container.attachSharedWebViewIfOwner()
+        return container
     }
 
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
-        config.allowsInlineMediaPlayback = true
-        config.allowsAirPlayForMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = []
+    func updateUIView(_ uiView: WebViewHostContainer, context: Context) {
+        uiView.model = model
+        uiView.isPrimaryHost = isPrimaryHost
+        uiView.attachSharedWebViewIfOwner()
+    }
+}
 
-        let userScript = WKUserScript(
-            source: Self.makeLiquidGlassInjectorScript(
-                glassEnabled: model.isGlassMode,
-                lyricsEnabled: model.isLyricsMode,
-                framelessEnabled: model.isFrameless
-            ),
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        )
-        config.userContentController.addUserScript(userScript)
+final class SpotifyWebViewCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    private weak var model: SpotifyWebViewModel?
+    private var titleObservation: NSKeyValueObservation?
+    private var urlObservation: NSKeyValueObservation?
 
-        let mediaObserverScript = WKUserScript(
-            source: SpotifyMediaBridge.metadataObserverScriptSource,
-            injectionTime: .atDocumentEnd,
-            forMainFrameOnly: true
-        )
-        config.userContentController.addUserScript(mediaObserverScript)
-        config.userContentController.add(context.coordinator, name: SpotifyMediaBridge.messageHandlerName)
-
-        let prefs = WKWebpagePreferences()
-        prefs.allowsContentJavaScript = true
-        prefs.preferredContentMode = .desktop
-        config.defaultWebpagePreferences = prefs
-
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.customUserAgent = SpotifyWebViewModel.desktopUserAgent
-        webView.isInspectable = true
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
-        webView.allowsBackForwardNavigationGestures = true
-        webView.pageZoom = CGFloat(model.pageZoom)
-        webView.isOpaque = false
-        webView.backgroundColor = .clear
-        webView.scrollView.backgroundColor = .clear
-        webView.scrollView.bounces = false
-        webView.scrollView.alwaysBounceVertical = false
-        webView.scrollView.alwaysBounceHorizontal = false
-        webView.scrollView.showsHorizontalScrollIndicator = false
-
-        context.coordinator.observeTitle(of: webView)
-        model.webView = webView
-        model.mediaBridge.attach(to: webView)
-        webView.load(URLRequest(url: model.initialURL))
-        return webView
+    init(model: SpotifyWebViewModel) {
+        self.model = model
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {
-        // Navigation, zoom, and modes are driven via SpotifyWebViewModel actions.
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == SpotifyMediaBridge.messageHandlerName else { return }
+        let body = message.body
+        Task { @MainActor in
+            model?.mediaBridge.handleScriptMessage(body)
+        }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-        private let model: SpotifyWebViewModel
-        private var titleObservation: NSKeyValueObservation?
-        private var urlObservation: NSKeyValueObservation?
-
-        init(model: SpotifyWebViewModel) {
-            self.model = model
-        }
-
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == SpotifyMediaBridge.messageHandlerName else { return }
-            let body = message.body
+    func observeTitle(of webView: WKWebView) {
+        titleObservation = webView.observe(\.title, options: [.new]) { [weak self] view, _ in
+            let newTitle = view.title
             Task { @MainActor in
-                model.mediaBridge.handleScriptMessage(body)
+                self?.model?.updateNowPlaying(from: newTitle)
             }
         }
-
-        func observeTitle(of webView: WKWebView) {
-            titleObservation = webView.observe(\.title, options: [.new]) { [weak self] view, _ in
-                let newTitle = view.title
-                Task { @MainActor in
-                    self?.model.updateNowPlaying(from: newTitle)
-                }
-            }
-            urlObservation = webView.observe(\.url, options: [.new]) { [weak self] view, _ in
-                let newURL = view.url
-                let canBack = view.canGoBack
-                let canForward = view.canGoForward
-                Task { @MainActor in
-                    self?.model.canGoBack = canBack
-                    self?.model.canGoForward = canForward
-                    self?.model.rememberURL(newURL)
-                }
-            }
-        }
-
-        private func syncState(_ webView: WKWebView, saveURL: Bool = false) {
-            let currentTitle = webView.title
-            let currentURL = webView.url
+        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] view, _ in
+            let newURL = view.url
+            let canBack = view.canGoBack
+            let canForward = view.canGoForward
             Task { @MainActor in
-                model.canGoBack = webView.canGoBack
-                model.canGoForward = webView.canGoForward
-                model.isLoading = webView.isLoading
-                model.updateNowPlaying(from: currentTitle)
-                model.applyVisualModes()
-                if saveURL {
-                    model.rememberURL(currentURL)
-                }
+                self?.model?.canGoBack = canBack
+                self?.model?.canGoForward = canForward
+                self?.model?.rememberURL(newURL)
             }
         }
+    }
 
-        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-            syncState(webView)
-        }
-
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            syncState(webView, saveURL: true)
-        }
-
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            syncState(webView)
-        }
-
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            syncState(webView)
-        }
-
-        // Recover automatically if visionOS terminated the hidden WebContent process while suspended.
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            Task { @MainActor in
-                model.debugLog("WKWebView WebContent process terminated — reloading Spotify")
-                webView.reload()
+    private func syncState(_ webView: WKWebView, saveURL: Bool = false) {
+        let currentTitle = webView.title
+        let currentURL = webView.url
+        let canBack = webView.canGoBack
+        let canForward = webView.canGoForward
+        let loading = webView.isLoading
+        Task { @MainActor in
+            guard let model else { return }
+            model.canGoBack = canBack
+            model.canGoForward = canForward
+            model.isLoading = loading
+            model.updateNowPlaying(from: currentTitle)
+            model.applyVisualModes()
+            if saveURL {
+                model.rememberURL(currentURL)
+            }
+            if !loading {
+                model.fulfillPendingAutoPlayIfReady(state: model.playback)
             }
         }
+    }
 
-        // Handle target="_blank" / OAuth login popups (Google, Apple, Facebook) in the same WebView.
-        func webView(
-            _ webView: WKWebView,
-            createWebViewWith configuration: WKWebViewConfiguration,
-            for navigationAction: WKNavigationAction,
-            windowFeatures: WKWindowFeatures
-        ) -> WKWebView? {
-            if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
-                webView.load(URLRequest(url: url))
-            }
-            return nil
-        }
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        syncState(webView)
+    }
 
-        func webView(
-            _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction,
-            preferences: WKWebpagePreferences,
-            decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
-        ) {
-            preferences.preferredContentMode = .desktop
-            decisionHandler(.allow, preferences)
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        syncState(webView, saveURL: true)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        syncState(webView)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        syncState(webView)
+    }
+
+    // Recover automatically if visionOS terminated the hidden WebContent process while suspended.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Task { @MainActor in
+            model?.handleWebContentProcessTerminated(webView)
         }
+    }
+
+    // Handle target="_blank" / OAuth login popups (Google, Apple, Facebook) in the same WebView.
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+            webView.load(URLRequest(url: url))
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        preferences: WKWebpagePreferences,
+        decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
+    ) {
+        preferences.preferredContentMode = .desktop
+        decisionHandler(.allow, preferences)
     }
 }

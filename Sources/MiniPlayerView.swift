@@ -8,7 +8,30 @@ struct MiniPlayerView: View {
     @Environment(\.dismissWindow) private var dismissWindow
 
     @State private var draggingVolume: Double?
+    @State private var detachedKaraokeMode = false
     private let spotifyGreen = Color(red: 0.114, green: 0.725, blue: 0.329)
+
+    private var karaokeActive: Bool {
+        isDetachedWindow ? detachedKaraokeMode : model.isKaraokeMode
+    }
+
+    private func toggleKaraoke() {
+        if isDetachedWindow {
+            guard detachedKaraokeMode || model.playback.hasLyrics else { return }
+            let next = !detachedKaraokeMode
+            withAnimation(.easeOut(duration: 0.2)) {
+                detachedKaraokeMode = next
+            }
+            let onLyricsPage = model.playback.pagePath == "/lyrics" || model.webView?.url?.path == "/lyrics"
+            if next && !onLyricsPage {
+                model.mediaBridge.openLyricsIfNeeded()
+            } else if !next && onLyricsPage {
+                model.mediaBridge.clickLyricsButton()
+            }
+        } else {
+            model.toggleKaraokeMode()
+        }
+    }
 
     private func closeOrExpand() {
         if isDetachedWindow {
@@ -26,7 +49,7 @@ struct MiniPlayerView: View {
         VStack(spacing: 14) {
             // Top Row: [Optional 50/50 Karaoke Lyrics Card on Left] + Album Card (Right) + Vertical Volume Pill
             HStack(alignment: .center, spacing: 14) {
-                if model.isKaraokeMode {
+                if karaokeActive {
                     karaokeLyricsCard
                         .transition(.move(edge: .leading).combined(with: .opacity))
                 }
@@ -41,12 +64,34 @@ struct MiniPlayerView: View {
         }
         .padding(10)
         .frame(
-            minWidth: model.isKaraokeMode ? 920 : 540,
+            width: isDetachedWindow ? (karaokeActive ? 920 : 540) : nil,
+            height: isDetachedWindow ? 640 : nil
+        )
+        .frame(
+            minWidth: karaokeActive ? 920 : 540,
             minHeight: 640
         )
+        .background {
+            // If the user closed the main window and kept only the detached Mini Player across sleep/wake,
+            // seamlessly adopt the shared WKWebView here so playback & Play/Pause stay 100% responsive.
+            if isDetachedWindow && !model.isMainWindowMounted {
+                Color.clear
+                    .overlay {
+                        SpotifyWebView(model: model, isPrimaryHost: false)
+                            .frame(
+                                width: SpotifyWebViewModel.fullWindowSize.width,
+                                height: SpotifyWebViewModel.fullWindowSize.height
+                            )
+                            .opacity(0.001)
+                            .allowsHitTesting(false)
+                    }
+                    .clipped()
+            }
+        }
         .onChange(of: model.playback.hasLyrics) { _, available in
-            if !available && model.isKaraokeMode {
-                model.toggleKaraokeMode()
+            // Avoid collapsing Karaoke during transient wake/reload before track metadata hydrates.
+            if !available && karaokeActive && !model.isLoading && !model.playback.title.isEmpty {
+                toggleKaraoke()
             }
         }
     }
@@ -63,7 +108,7 @@ struct MiniPlayerView: View {
                 Spacer()
 
                 Button {
-                    model.toggleKaraokeMode()
+                    toggleKaraoke()
                 } label: {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))
@@ -175,7 +220,7 @@ struct MiniPlayerView: View {
             // Large Rounded Album Cover
             ZStack {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.white.opacity(0.06))
+                    .fill(model.isFrameless ? Color.black.opacity(0.32) : Color.white.opacity(0.06))
 
                 if let artwork = model.artworkImage {
                     Image(uiImage: artwork)
@@ -297,10 +342,16 @@ struct MiniPlayerView: View {
                             .fill(.white)
                             .frame(width: 50, height: 50)
                             .shadow(color: .white.opacity(0.25), radius: 8)
-                        Image(systemName: model.playback.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 20, weight: .bold))
-                            .foregroundStyle(.black)
-                            .offset(x: model.playback.isPlaying ? 0 : 1.5)
+                        if model.isStartingPlayback && !model.playback.isPlaying {
+                            ProgressView()
+                                .tint(.black)
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: model.playback.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundStyle(.black)
+                                .offset(x: model.playback.isPlaying ? 0 : 1.5)
+                        }
                     }
                     .frame(width: 56, height: 56)
                     .contentShape(Circle())
@@ -342,18 +393,18 @@ struct MiniPlayerView: View {
 
                 // Karaoke Lyrics Toggle (grayed out & disabled if unavailable for current song)
                 Button {
-                    model.toggleKaraokeMode()
+                    toggleKaraoke()
                 } label: {
                     VStack(spacing: 4) {
-                        Image(systemName: model.isKaraokeMode ? "quote.bubble.fill" : "quote.bubble")
+                        Image(systemName: karaokeActive ? "quote.bubble.fill" : "quote.bubble")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(
-                                !model.playback.hasLyrics
+                                !model.playback.hasLyrics && !karaokeActive
                                     ? Color.white.opacity(0.28)
-                                    : (model.isKaraokeMode ? spotifyGreen : Color.white.opacity(0.86))
+                                    : (karaokeActive ? spotifyGreen : Color.white.opacity(0.86))
                             )
                         Circle()
-                            .fill(model.isKaraokeMode ? spotifyGreen : Color.clear)
+                            .fill(karaokeActive ? spotifyGreen : Color.clear)
                             .frame(width: 4, height: 4)
                     }
                     .frame(width: 50, height: 50)
@@ -361,7 +412,7 @@ struct MiniPlayerView: View {
                 }
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
-                .disabled(!model.playback.hasLyrics)
+                .disabled(!model.playback.hasLyrics && !karaokeActive)
                 .help(model.playback.hasLyrics ? "Karaoke Lyrics Mode" : "Lyrics unavailable for this song")
 
                 Button {
