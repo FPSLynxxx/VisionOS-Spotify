@@ -206,7 +206,7 @@ final class SpotifyMediaBridge {
     static let messageHandlerName = "spotifyNowPlaying"
 
     /// Upgrades Spotify CDN thumbnail URLs (60px / 64px / 160px / 300px) to 640px HD variants.
-    static func upgradeArtworkURL(_ url: String) -> String {
+    nonisolated static func upgradeArtworkURL(_ url: String) -> String {
         guard !url.isEmpty else { return url }
         var out = url
             .replacingOccurrences(of: "ab67616d00004851", with: "ab67616d0000b273")
