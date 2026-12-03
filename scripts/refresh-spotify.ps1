@@ -14,9 +14,9 @@
 param(
     [switch]$Force,
     [int]$MinDaysBetweenRefreshes = 5,
-    [string]$UnsignedIpa = "C:\Users\refle\Music\VisionSpotify-unsigned.ipa",
-    [string]$SignedIpa = "C:\Users\refle\Music\VisionSpotify-signed.ipa",
-    [string]$PlumesignExe = "C:\Users\refle\projects\impactor-udid\target\debug\plumesign.exe"
+    [string]$UnsignedIpa = "$env:USERPROFILE\Music\VisionSpotify-unsigned.ipa",
+    [string]$SignedIpa = "$env:USERPROFILE\Music\VisionSpotify-signed.ipa",
+    [string]$PlumesignExe = "$env:USERPROFILE\projects\impactor-udid\target\debug\plumesign.exe"
 )
 
 $ErrorActionPreference = "Stop"

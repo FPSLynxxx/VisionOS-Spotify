@@ -85,6 +85,8 @@ final class SpotifyWebViewModel: ObservableObject {
     @Published private(set) var isStartingPlayback = false
     /// Tracks whether the main `ContentView` window is mounted so detached windows can adopt `WKWebView` if closed.
     @Published var isMainWindowMounted = false
+    /// Tracks whether the detached Floating Lyrics window is open.
+    @Published var isFloatingLyricsOpen = false
     /// Weak reference to the main `ContentView` scene so `applyWindowGeometry` never resizes detached windows.
     weak var mainWindowScene: UIWindowScene?
 
@@ -189,10 +191,14 @@ final class SpotifyWebViewModel: ObservableObject {
         if immersiveLiveAudio {
             AudioReactor.shared.stop()
             immersiveLiveAudio = false
+            applyAudioSpatialMode()
         } else {
             Task { @MainActor in
                 let started = await AudioReactor.shared.start()
                 self.immersiveLiveAudio = started
+                if !started {
+                    self.applyAudioSpatialMode()
+                }
             }
         }
     }
@@ -249,11 +255,14 @@ final class SpotifyWebViewModel: ObservableObject {
     private var wakeVerifyTask: Task<Void, Never>?
     private var notificationTokens: [NSObjectProtocol] = []
 
-    /// Configures and activates the shared playback `AVAudioSession`. Safe to call repeatedly on wake or before play.
+    /// Configures and activates the shared playback `AVAudioSession`. Preserves `.playAndRecord`
+    /// while `AudioReactor` Live Mic FFT is active so tapping Play or waking never kills the mic tap.
     func configureAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [])
+            if !AudioReactor.shared.isActiveSession {
+                try session.setCategory(.playback, mode: .default, options: [])
+            }
             try session.setActive(true)
         } catch {
             debugLog("Failed to configure AVAudioSession: \(error.localizedDescription)")
@@ -336,7 +345,7 @@ final class SpotifyWebViewModel: ObservableObject {
         let js = """
         (function() {
             const btn = document.querySelector('button[data-testid="control-button-playpause"]');
-            const bodyText = (document.body && document.body.innerText) ? document.body.innerText.trim() : '';
+            const bodyText = (document.body && document.body.textContent) ? document.body.textContent.trim() : '';
             const hasError = /something went wrong|couldn't load|reload page|no internet connection/i.test(bodyText)
                 && !btn;
             return {
@@ -441,7 +450,7 @@ final class SpotifyWebViewModel: ObservableObject {
         NSLog("[VisionSpotify] %@", message)
         let line = "\(Date().formatted(date: .omitted, time: .standard)) \(message)"
         guard let data = try? JSONEncoder().encode(line), let json = String(data: data, encoding: .utf8) else { return }
-        webView?.evaluateJavaScript("(window.__visionLog = window.__visionLog || []).push(\(json));", completionHandler: nil)
+        webView?.evaluateJavaScript("(function(){const l=(window.__visionLog=window.__visionLog||[]);l.push(\(json));if(l.length>200)l.splice(0,l.length-200);})();", completionHandler: nil)
     }
     @Published var artworkImage: UIImage?
     @Published var nowPlaying: String?
@@ -721,7 +730,8 @@ final class SpotifyWebViewModel: ObservableObject {
             case .stereo:
                 try session.setIntendedSpatialExperience(.bypassed)
             case .window:
-                let sceneId = webView?.window?.windowScene?.session.persistentIdentifier
+                let sceneId = mainWindowScene?.session.persistentIdentifier
+                    ?? webView?.window?.windowScene?.session.persistentIdentifier
                 if let sceneId {
                     try session.setIntendedSpatialExperience(
                         .headTracked(soundStageSize: .small, anchoringStrategy: .scene(identifier: sceneId))
@@ -752,7 +762,9 @@ final class SpotifyWebViewModel: ObservableObject {
         guard isOnSpotifyApp else { return }
         let path = url.path
         if path == "/lyrics" {
-            if !isMiniPlayer && !isImmersiveOpen && !isLyricsMode {
+            // Only auto-enter full-window Lyrics if the user clicked Lyrics inside the visible Spotify Web page;
+            // never hijack the main window when Immersive, Karaoke, or Floating Lyrics navigates the hidden page.
+            if showSpotifyWeb && !isMiniPlayer && !isImmersiveOpen && !isFloatingLyricsOpen && !isLyricsMode {
                 isLyricsMode = true
                 applyVisualModes()
             }
@@ -857,6 +869,11 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     func goHome() {
+        if isMiniPlayer {
+            isMiniPlayer = false
+            isKaraokeMode = false
+            applyWindowGeometry(miniPlayer: false, karaoke: false)
+        }
         withAnimation(.easeOut(duration: 0.16)) {
             showSpotifyWeb = false
             isSearchMode = false
@@ -872,6 +889,11 @@ final class SpotifyWebViewModel: ObservableObject {
 
     func openArtist(href: String) {
         guard href.hasPrefix("/artist/") else { return }
+        if isMiniPlayer {
+            isMiniPlayer = false
+            isKaraokeMode = false
+            applyWindowGeometry(miniPlayer: false, karaoke: false)
+        }
         if isLyricsMode {
             isLyricsMode = false
             applyVisualModes()
@@ -892,11 +914,13 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     func playContext(path: String, shuffle: Bool) {
+        configureAudioSession()
         mediaBridge.playContext(path: path, shuffle: shuffle)
     }
 
     func playArtistTrack(_ track: SpotifyTrack) {
         guard let href = activeArtistHref else { return }
+        configureAudioSession()
         mediaBridge.playTrack(path: href, rowIndex: track.rowIndex)
     }
 
@@ -909,6 +933,7 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     func playQueueTrack(_ track: SpotifyTrack) {
+        configureAudioSession()
         mediaBridge.playQueueTrack(rowIndex: track.rowIndex)
     }
 
@@ -958,6 +983,7 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     func playSearchTrack(_ track: SpotifyTrack) {
+        configureAudioSession()
         mediaBridge.playSearchTrack(rowIndex: track.rowIndex)
     }
 
@@ -980,6 +1006,11 @@ final class SpotifyWebViewModel: ObservableObject {
     // MARK: - Native Library Actions
 
     func openDetail(_ item: CoverflowItem) {
+        if isMiniPlayer {
+            isMiniPlayer = false
+            isKaraokeMode = false
+            applyWindowGeometry(miniPlayer: false, karaoke: false)
+        }
         if isLyricsMode {
             isLyricsMode = false
             applyVisualModes()
@@ -1003,17 +1034,20 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     func play(_ item: CoverflowItem, shuffle: Bool = false) {
+        configureAudioSession()
         mediaBridge.playContext(path: item.href, shuffle: shuffle)
     }
 
     func playTrack(_ track: SpotifyTrack) {
         guard let detail = libraryDetail else { return }
+        configureAudioSession()
         mediaBridge.playTrack(path: detail.href, rowIndex: track.rowIndex)
     }
 
     /// Plays a song from the immersive ring's playlist/album.
     func playRingTrack(_ track: SpotifyTrack) {
         guard let context = ringContext else { return }
+        configureAudioSession()
         mediaBridge.playTrack(path: context.path, rowIndex: track.rowIndex)
     }
 
@@ -1030,11 +1064,6 @@ final class SpotifyWebViewModel: ObservableObject {
                 fallbackArtworkURL: contextArtwork.isEmpty ? state.artworkURL : contextArtwork
             )
             if context != ringContext { ringContext = context }
-            // Once ring track collection finishes, open /lyrics if immersive lyrics are toggled on.
-            if isImmersiveOpen, immersiveShowsLyrics, !state.isCollectingTracks,
-               state.lyricsLines.isEmpty, state.pagePath != "/lyrics" {
-                ensureImmersiveLyricsLoaded()
-            }
         } else if isImmersiveOpen, ringContext?.path != path, ringCollectRequested != path,
                   !state.contextIsGuess || ringContext == nil {
             // A guessed album changes with every song; only use it when the ring has nothing yet,
@@ -1043,7 +1072,7 @@ final class SpotifyWebViewModel: ObservableObject {
             debugLog("Collecting ring tracks for \(path)")
             mediaBridge.openAndCollectTracks(path: path)
         }
-        // Also re-open /lyrics when immersive lyrics are active and collection just finished.
+        // Re-open /lyrics once ring track collection finishes if immersive lyrics are toggled on.
         if isImmersiveOpen, immersiveShowsLyrics, !state.isCollectingTracks,
            state.lyricsLines.isEmpty, state.pagePath != "/lyrics" {
             ensureImmersiveLyricsLoaded()

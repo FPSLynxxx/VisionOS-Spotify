@@ -151,6 +151,8 @@ struct ImmersiveView: View {
             scene.log = { [weak model] message in model?.debugLog(message) }
             model.debugLog("Immersive space appeared; \(scene.visualizerStatus)")
             model.isImmersiveOpen = true
+            PerfMonitor.shared.reset()
+            PerfMonitor.shared.isExportEnabled = model.immersiveShowsProfiler
             if model.immersiveShowsProfiler {
                 PerfMonitor.shared.startMainThreadWatchdog()
             }
@@ -164,12 +166,15 @@ struct ImmersiveView: View {
             if model.immersiveLiveAudio {
                 AudioReactor.shared.stop()
                 model.immersiveLiveAudio = false
+                model.applyAudioSpatialMode()
             }
+            PerfMonitor.shared.isExportEnabled = false
             PerfMonitor.shared.stopMainThreadWatchdog()
             updateSubscription?.cancel()
             updateSubscription = nil
         }
         .onChange(of: model.immersiveShowsProfiler) { _, enabled in
+            PerfMonitor.shared.isExportEnabled = enabled
             if enabled {
                 PerfMonitor.shared.startMainThreadWatchdog()
             } else {
@@ -718,6 +723,7 @@ final class ImmersiveScene {
     private var skyNext: ModelEntity
     private var skyFadeProgress: Float?
     private var skyRedrawGeneration = 0
+    private var floorGlowGeneration = 0
     private static let skyFadeDuration: Float = 1.8
     private static let defaultPalette: [SIMD3<Float>] = [SIMD3(0.35, 0.45, 0.9), SIMD3(0.7, 0.35, 0.8), SIMD3(0.3, 0.7, 0.8)]
 
@@ -1357,7 +1363,10 @@ final class ImmersiveScene {
             card.addChild(plate)
         }
 
-        Task { await applyTexture(urlString: entry.artworkURL, to: card) }
+        Task { [weak self, weak card] in
+            guard let self, let card else { return }
+            await self.applyTexture(urlString: entry.artworkURL, to: card)
+        }
         return card
     }
 
@@ -1388,10 +1397,17 @@ final class ImmersiveScene {
         }
 
         let texture = await loadTask.value
-        inFlightTextures[urlString] = nil
+        if inFlightTextures[urlString] == loadTask {
+            inFlightTextures[urlString] = nil
+        }
         guard let texture else { return }
         if textureCache.count >= Self.textureCacheLimit {
-            textureCache.removeAll(keepingCapacity: true)
+            // Preserve currently visible ring textures so switching playlists doesn't trigger a full re-upload wave.
+            let activeURLs = Set(ringEntries.map(\.artworkURL))
+            textureCache = textureCache.filter { activeURLs.contains($0.key) }
+            if textureCache.count >= Self.textureCacheLimit {
+                textureCache.removeAll(keepingCapacity: true)
+            }
         }
         textureCache[urlString] = texture
         entity.model?.materials = [Self.texturedMaterial(texture)]
@@ -1424,19 +1440,19 @@ final class ImmersiveScene {
         artworkGeneration += 1
         let generation = artworkGeneration
         let started = CACurrentMediaTime()
-        Task {
+        Task { [weak self] in
             guard let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color)),
-                  generation == artworkGeneration else { return }
+                  let self, generation == self.artworkGeneration else { return }
             PerfMonitor.shared.recordAsync("cover texture", seconds: CACurrentMediaTime() - started)
             // If a previous fade was mid-flight, commit it to artworkPlane first so it never flashes back.
-            if artworkFadeProgress != nil, let prevMats = artworkNext.model?.materials {
-                artworkPlane.model?.materials = prevMats
+            if self.artworkFadeProgress != nil, let prevMats = self.artworkNext.model?.materials {
+                self.artworkPlane.model?.materials = prevMats
             }
-            artworkNext.model?.materials = [Self.texturedMaterial(texture)]
-            artworkNext.components.set(OpacityComponent(opacity: 0))
-            artworkNext.isEnabled = true
-            artworkFadeProgress = 0
-            stageScaleSettle = 0.965
+            self.artworkNext.model?.materials = [Self.texturedMaterial(texture)]
+            self.artworkNext.components.set(OpacityComponent(opacity: 0))
+            self.artworkNext.isEnabled = true
+            self.artworkFadeProgress = 0
+            self.stageScaleSettle = 0.965
         }
     }
 
@@ -1452,29 +1468,36 @@ final class ImmersiveScene {
         let generation = skyRedrawGeneration
         guard let image = Self.environmentImage(palette: palette) else { return }
         let started = CACurrentMediaTime()
-        Task {
+        Task { [weak self] in
             guard let texture = try? await TextureResource(image: image, options: .init(semantic: .color)),
-                  generation == skyRedrawGeneration else { return }
+                  let self, generation == self.skyRedrawGeneration else { return }
             PerfMonitor.shared.recordAsync("sky texture", seconds: CACurrentMediaTime() - started)
+            // Commit any mid-flight sky fade so rapid track skips never flash back to an older sky.
+            if self.skyFadeProgress != nil, let prevMats = self.skyNext.model?.materials {
+                self.skyCurrent.model?.materials = prevMats
+            }
             var material = UnlitMaterial()
             material.color = .init(tint: .white, texture: .init(texture))
             material.faceCulling = .front
-            skyNext.model?.materials = [material]
-            skyNext.scale = SIMD3(repeating: 0.98)
-            skyNext.components.set(OpacityComponent(opacity: 0))
-            skyNext.isEnabled = true
-            skyFadeProgress = 0
+            self.skyNext.model?.materials = [material]
+            self.skyNext.scale = SIMD3(repeating: 0.98)
+            self.skyNext.components.set(OpacityComponent(opacity: 0))
+            self.skyNext.isEnabled = true
+            self.skyFadeProgress = 0
         }
     }
 
     private func updateFloorGlow(palette: [SIMD3<Float>]) {
+        floorGlowGeneration += 1
+        let generation = floorGlowGeneration
         guard let image = Self.floorGlowImage(palette: palette) else { return }
-        Task {
-            guard let texture = try? await TextureResource(image: image, options: .init(semantic: .color)) else { return }
+        Task { [weak self] in
+            guard let texture = try? await TextureResource(image: image, options: .init(semantic: .color)),
+                  let self, generation == self.floorGlowGeneration else { return }
             var material = UnlitMaterial()
             material.color = .init(tint: .white, texture: .init(texture))
             material.blending = .transparent(opacity: 0.65)
-            floorGlow.model?.materials = [material]
+            self.floorGlow.model?.materials = [material]
         }
     }
 
@@ -1566,6 +1589,9 @@ final class ImmersiveScene {
     /// Equirectangular sky texture from a palette: three vivid colours blended around and
     /// top-to-bottom (the palette's brightness floor keeps dark artwork from leaving black patches).
     private static func environmentImage(palette: [SIMD3<Float>]) -> CGImage? {
+        let p0 = palette.first ?? defaultPalette[0]
+        let p1 = palette.count > 1 ? palette[1] : p0
+        let p2 = palette.count > 2 ? palette[2] : p1
         let width = 64, height = 32
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
@@ -1573,11 +1599,11 @@ final class ImmersiveScene {
             for x in 0..<width {
                 let angle = Float(x) / Float(width) * 2 * .pi
                 let around = 0.5 + 0.5 * cos(angle) // seamless at the wrap
-                let horizon = palette[0] * around + palette[1] * (1 - around)
+                let horizon = p0 * around + p1 * (1 - around)
                 let color: SIMD3<Float>
                 if v < 0.5 {
                     let t = v / 0.5
-                    color = palette[2] * (1 - t) + horizon * t
+                    color = p2 * (1 - t) + horizon * t
                 } else {
                     let t = (v - 0.5) / 0.5
                     color = horizon * (1 - t * 0.15)

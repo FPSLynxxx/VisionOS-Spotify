@@ -4,6 +4,8 @@ import SwiftUI
 /// hidden `/artist/<id>` page.
 struct ArtistView: View {
     @ObservedObject var model: SpotifyWebViewModel
+    @State private var loadTimedOut = false
+    @State private var loadEpoch = 0
 
     private let spotifyGreen = Color(red: 0.114, green: 0.725, blue: 0.329)
 
@@ -120,12 +122,37 @@ struct ArtistView: View {
                 }
             } else {
                 VStack(spacing: 14) {
-                    ProgressView().tint(.white)
-                    Text("Loading artist from Spotify…")
-                        .font(.headline)
-                        .foregroundStyle(Color.white.opacity(0.65))
+                    if loadTimedOut {
+                        Image(systemName: "person.crop.circle.badge.exclamationmark")
+                            .font(.largeTitle)
+                            .foregroundStyle(Color.white.opacity(0.45))
+                        Text("Couldn't load artist page")
+                            .font(.headline)
+                            .foregroundStyle(Color.white.opacity(0.72))
+                        if let href = model.activeArtistHref {
+                            Button("Retry") {
+                                loadTimedOut = false
+                                loadEpoch &+= 1
+                                model.openArtist(href: href)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    } else {
+                        ProgressView().tint(.white)
+                        Text("Loading artist from Spotify…")
+                            .font(.headline)
+                            .foregroundStyle(Color.white.opacity(0.65))
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task(id: "\(model.activeArtistHref ?? "")-\(loadEpoch)") {
+            loadTimedOut = false
+            try? await Task.sleep(for: .seconds(7))
+            guard !Task.isCancelled else { return }
+            if artist?.href != model.activeArtistHref {
+                loadTimedOut = true
             }
         }
         .padding(.horizontal, 28)

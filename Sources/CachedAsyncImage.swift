@@ -9,7 +9,9 @@ final class ArtworkImageCache {
 
     private let cache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
-        c.countLimit = 250
+        c.countLimit = 180
+        // Cap decoded bitmap RAM (~96 MB) to prevent visionOS jetsam terminations during sleep.
+        c.totalCostLimit = 96 * 1024 * 1024
         return c
     }()
 
@@ -36,9 +38,13 @@ final class ArtworkImageCache {
         }
         inFlight[urlString] = task
         let result = await task.value
-        inFlight[urlString] = nil
+        if inFlight[urlString] == task {
+            inFlight[urlString] = nil
+        }
         if let result {
-            cache.setObject(result, forKey: urlString as NSString)
+            let cost = result.cgImage.map { $0.bytesPerRow * $0.height }
+                ?? Int(result.size.width * result.size.height * result.scale * result.scale * 4)
+            cache.setObject(result, forKey: urlString as NSString, cost: max(cost, 1))
         }
         return result
     }
@@ -50,10 +56,18 @@ struct CachedAsyncImage<Placeholder: View>: View {
     @ViewBuilder let placeholder: () -> Placeholder
 
     @State private var loadedImage: UIImage?
+    @State private var loadedURL: String = ""
+
+    private var currentImage: UIImage? {
+        if loadedURL == urlString, let loadedImage {
+            return loadedImage
+        }
+        return ArtworkImageCache.shared.image(for: urlString)
+    }
 
     var body: some View {
         Group {
-            if let image = loadedImage ?? ArtworkImageCache.shared.image(for: urlString) {
+            if let image = currentImage {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -64,13 +78,19 @@ struct CachedAsyncImage<Placeholder: View>: View {
         .task(id: urlString) {
             guard !urlString.isEmpty else {
                 loadedImage = nil
+                loadedURL = ""
                 return
             }
             if let cached = ArtworkImageCache.shared.image(for: urlString) {
                 loadedImage = cached
+                loadedURL = urlString
                 return
             }
-            loadedImage = await ArtworkImageCache.shared.load(urlString)
+            let target = urlString
+            let img = await ArtworkImageCache.shared.load(target)
+            guard !Task.isCancelled else { return }
+            loadedImage = img
+            loadedURL = target
         }
     }
 }

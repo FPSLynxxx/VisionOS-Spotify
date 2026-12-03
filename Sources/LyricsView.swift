@@ -242,9 +242,13 @@ struct FloatingLyricsWindowView: View {
         .background(Color.clear)
         .animation(.easeInOut(duration: 0.3), value: activeIndex)
         .onAppear {
+            model.isFloatingLyricsOpen = true
             if model.playback.pagePath != "/lyrics" {
                 model.mediaBridge.openLyricsIfNeeded()
             }
+        }
+        .onDisappear {
+            model.isFloatingLyricsOpen = false
         }
     }
 }

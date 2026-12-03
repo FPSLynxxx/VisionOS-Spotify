@@ -3,6 +3,8 @@ import SwiftUI
 /// Native Apple Music–style Up Next / Queue popover driven by Spotify's hidden `/queue` page.
 struct QueueView: View {
     @ObservedObject var model: SpotifyWebViewModel
+    @State private var scanTimedOut = false
+    @State private var scanEpoch = 0
 
     private let spotifyGreen = Color(red: 0.114, green: 0.725, blue: 0.329)
 
@@ -13,6 +15,8 @@ struct QueueView: View {
                     .font(.headline.weight(.bold))
                 Spacer()
                 Button {
+                    scanTimedOut = false
+                    scanEpoch &+= 1
                     model.refreshQueue()
                 } label: {
                     Image(systemName: "arrow.clockwise")
@@ -61,10 +65,25 @@ struct QueueView: View {
 
             if model.playback.queueTracks.isEmpty {
                 VStack(spacing: 10) {
-                    ProgressView().tint(.white)
-                    Text("Loading Up Next from Spotify…")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.white.opacity(0.62))
+                    if scanTimedOut {
+                        Image(systemName: "music.note.list")
+                            .font(.title2)
+                            .foregroundStyle(Color.white.opacity(0.45))
+                        Text("Queue is empty")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.white.opacity(0.68))
+                        Button("Refresh") {
+                            scanTimedOut = false
+                            scanEpoch &+= 1
+                            model.refreshQueue()
+                        }
+                        .buttonStyle(.bordered)
+                    } else {
+                        ProgressView().tint(.white)
+                        Text("Loading Up Next from Spotify…")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.white.opacity(0.62))
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -111,7 +130,16 @@ struct QueueView: View {
         .padding(20)
         .frame(width: 390, height: 500)
         .onAppear {
+            scanTimedOut = false
+            scanEpoch &+= 1
             model.refreshQueue()
+        }
+        .task(id: scanEpoch) {
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            if model.playback.queueTracks.isEmpty {
+                scanTimedOut = true
+            }
         }
     }
 }

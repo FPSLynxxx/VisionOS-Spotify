@@ -3,6 +3,8 @@ import SwiftUI
 /// Native visionOS Spatial Audio Mode & Spotify Connect Device Picker popover.
 struct DevicePickerView: View {
     @ObservedObject var model: SpotifyWebViewModel
+    @State private var scanTimedOut = false
+    @State private var scanEpoch = 0
 
     private let spotifyGreen = Color(red: 0.114, green: 0.725, blue: 0.329)
 
@@ -49,6 +51,8 @@ struct DevicePickerView: View {
                         .font(.headline.weight(.bold))
                     Spacer()
                     Button {
+                        scanTimedOut = false
+                        scanEpoch &+= 1
                         model.scanConnectDevices()
                     } label: {
                         Image(systemName: "arrow.clockwise")
@@ -62,10 +66,25 @@ struct DevicePickerView: View {
 
                 if model.playback.connectDevices.isEmpty {
                     VStack(spacing: 8) {
-                        ProgressView().tint(.white)
-                        Text("Scanning Connect devices…")
-                            .font(.caption)
-                            .foregroundStyle(Color.white.opacity(0.62))
+                        if scanTimedOut {
+                            Image(systemName: "hifispeaker.2")
+                                .font(.title3)
+                                .foregroundStyle(Color.white.opacity(0.45))
+                            Text("No Connect devices found")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.white.opacity(0.68))
+                            Button("Scan Again") {
+                                scanTimedOut = false
+                                scanEpoch &+= 1
+                                model.scanConnectDevices()
+                            }
+                            .buttonStyle(.bordered)
+                        } else {
+                            ProgressView().tint(.white)
+                            Text("Scanning Connect devices…")
+                                .font(.caption)
+                                .foregroundStyle(Color.white.opacity(0.62))
+                        }
                     }
                     .frame(maxWidth: .infinity, minHeight: 90)
                 } else {
@@ -106,7 +125,16 @@ struct DevicePickerView: View {
         .padding(20)
         .frame(width: 380)
         .onAppear {
+            scanTimedOut = false
+            scanEpoch &+= 1
             model.scanConnectDevices()
+        }
+        .task(id: scanEpoch) {
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            if model.playback.connectDevices.isEmpty {
+                scanTimedOut = true
+            }
         }
     }
 }

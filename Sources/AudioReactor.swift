@@ -22,6 +22,10 @@ final class AudioReactor: @unchecked Sendable {
     private let lock = OSAllocatedUnfairLock(initialState: AudioLevels())
     private var engine: AVAudioEngine?
     private var isRunning = false
+    private var isStarting = false
+
+    @MainActor
+    var isActiveSession: Bool { isRunning || isStarting }
 
     // Pre-allocated FFT buffers (used exclusively on the audio tap thread)
     private let fftSize = 1024
@@ -70,6 +74,9 @@ final class AudioReactor: @unchecked Sendable {
     @MainActor
     func start() async -> Bool {
         if isRunning { return true }
+        if isStarting { return false }
+        isStarting = true
+        defer { isStarting = false }
 
         let granted = await AVAudioApplication.requestRecordPermission()
         guard granted else {
@@ -77,8 +84,10 @@ final class AudioReactor: @unchecked Sendable {
             return false
         }
 
+        let session = AVAudioSession.sharedInstance()
+        let engine = AVAudioEngine()
+        var tapInstalled = false
         do {
-            let session = AVAudioSession.sharedInstance()
             try session.setCategory(
                 .playAndRecord,
                 mode: .measurement,
@@ -86,11 +95,11 @@ final class AudioReactor: @unchecked Sendable {
             )
             try session.setActive(true)
 
-            let engine = AVAudioEngine()
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
             guard format.channelCount > 0, format.sampleRate > 0 else {
                 print("[VisionSpotify] AudioReactor: invalid input format.")
+                try? session.setCategory(.playback, mode: .default, options: [])
                 return false
             }
 
@@ -98,14 +107,21 @@ final class AudioReactor: @unchecked Sendable {
             input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(fftSize), format: format) { [weak self] buffer, _ in
                 self?.process(buffer: buffer, sampleRate: sampleRate)
             }
+            tapInstalled = true
 
+            self.lastAudibleTime = CFAbsoluteTimeGetCurrent()
             try engine.start()
             self.engine = engine
             self.isRunning = true
-            self.lastAudibleTime = CFAbsoluteTimeGetCurrent()
             print("[VisionSpotify] AudioReactor live FFT started (\(Int(sampleRate)) Hz).")
             return true
         } catch {
+            if tapInstalled {
+                engine.inputNode.removeTap(onBus: 0)
+            }
+            engine.stop()
+            try? session.setCategory(.playback, mode: .default, options: [])
+            try? session.setActive(true)
             print("[VisionSpotify] AudioReactor failed to start: \(error.localizedDescription)")
             return false
         }
@@ -176,12 +192,16 @@ final class AudioReactor: @unchecked Sendable {
 
         // 3. Aggregate 3 musical frequency bands: Bass (20-180 Hz), Mid (180-2000 Hz), High (2-12 kHz)
         let binHz = sampleRate / Float(fftSize)
+        guard binHz > 0 else { return }
         func bandEnergy(lowHz: Float, highHz: Float) -> Float {
             let start = max(1, Int(lowHz / binHz))
             let end = min(half - 1, Int(highHz / binHz))
             guard end > start else { return 0 }
             var sum: Float = 0
-            for i in start...end { sum += sqrtf(magnitudes[i]) }
+            for i in start...end {
+                let m = magnitudes[i]
+                if m.isFinite && m > 0 { sum += sqrtf(m) }
+            }
             return sum / Float(end - start + 1)
         }
 

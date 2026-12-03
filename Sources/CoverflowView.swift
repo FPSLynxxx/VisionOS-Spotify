@@ -103,6 +103,7 @@ struct CoverflowView: View {
                         }
                     }
                     .padding(.horizontal, 24)
+                    .offset(z: 40)
                 }
                 .frame(height: 520)
                 .frame(maxWidth: .infinity)
@@ -274,13 +275,15 @@ private struct AppleCoverflowDeck: View, Animatable {
             }
             .shadow(color: .black.opacity(isCenter ? 0.46 : 0.24), radius: isCenter ? 32 : 14, y: 14)
 
-            // Subtle classic Apple Cover Flow mirror reflection beneath the card
+            // Subtle classic Apple Cover Flow mirror reflection of the bottom edge of the cover
             if !isFrameless && absDelta < 2.2 {
                 CachedAsyncImage(urlString: item.artworkURL) {
                     Color.clear
                 }
-                .frame(width: 332, height: 54)
+                .frame(width: 332, height: 332)
                 .scaleEffect(y: -1)
+                .frame(width: 332, height: 54, alignment: .top)
+                .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .mask(
                     LinearGradient(

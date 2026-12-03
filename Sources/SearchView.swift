@@ -5,6 +5,8 @@ import SwiftUI
 struct SearchView: View {
     @ObservedObject var model: SpotifyWebViewModel
     @FocusState private var isFieldFocused: Bool
+    @State private var searchTimedOut = false
+    @State private var searchEpoch = 0
 
     private let spotifyGreen = Color(red: 0.114, green: 0.725, blue: 0.329)
 
@@ -87,11 +89,26 @@ struct SearchView: View {
                         suggestionsBody
                     } else if results.songs.isEmpty && results.items.isEmpty && results.topResult == nil {
                         VStack(spacing: 14) {
-                            ProgressView()
-                                .tint(.white)
-                            Text("Searching Spotify for “\(trimmedQuery)”…")
-                                .font(.headline)
-                                .foregroundStyle(Color.white.opacity(0.68))
+                            if searchTimedOut {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.title)
+                                    .foregroundStyle(Color.white.opacity(0.45))
+                                Text("No results for “\(trimmedQuery)”")
+                                    .font(.headline)
+                                    .foregroundStyle(Color.white.opacity(0.72))
+                                Button("Try Again") {
+                                    searchTimedOut = false
+                                    searchEpoch &+= 1
+                                    model.submitSearch()
+                                }
+                                .buttonStyle(.bordered)
+                            } else {
+                                ProgressView()
+                                    .tint(.white)
+                                Text("Searching Spotify for “\(trimmedQuery)”…")
+                                    .font(.headline)
+                                    .foregroundStyle(Color.white.opacity(0.68))
+                            }
                         }
                         .frame(maxWidth: .infinity, minHeight: 240)
                     } else {
@@ -112,12 +129,18 @@ struct SearchView: View {
         .onAppear {
             isFieldFocused = true
         }
-        .task(id: model.searchQuery) {
+        .task(id: "\(model.searchQuery)-\(searchEpoch)") {
+            searchTimedOut = false
             let query = trimmedQuery
             guard !query.isEmpty else { return }
             try? await Task.sleep(for: .milliseconds(380))
             guard !Task.isCancelled else { return }
             model.submitSearch()
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            if results.songs.isEmpty && results.items.isEmpty && results.topResult == nil {
+                searchTimedOut = true
+            }
         }
     }
 

@@ -6,7 +6,7 @@
    - Single OverlayScrollbars viewport preserved so 100% of items render smoothly
    ========================================================================== */
 
-/* 1. Hide web-only clutter, upsells, legal footers, and right panel */
+/* 1. Hide web-only clutter, upsells, and legal footers */
 a[href*="/download"],
 a[href*="/premium"],
 button[data-testid="upgrade-button"],
@@ -16,10 +16,22 @@ button[data-testid="upgrade-button"],
 [data-testid="footer-div"],
 .Root__top-container [aria-label="Install App"],
 .Root__top-container [aria-label="Explore Premium"],
-#onetrust-consent-sdk,
+#onetrust-consent-sdk {
+    display: none !important;
+}
+
+/* Keep Spotify's right sidebar mounted off-screen at full geometry (NOT display:none!) so
+   Spotify Connect device picker rows and Now Playing "Playing from" context stay clickable & scrapable. */
 html[data-vision-glass="true"] .Root__right-sidebar,
 html[data-vision-glass="true"] [data-testid="right-sidebar"] {
-    display: none !important;
+    position: fixed !important;
+    right: -480px !important;
+    top: 0 !important;
+    width: 380px !important;
+    height: 100vh !important;
+    opacity: 0.001 !important;
+    pointer-events: none !important;
+    z-index: -1 !important;
 }
 
 /* Keep Spotify's web bottom bar mounted off-screen at full geometry so

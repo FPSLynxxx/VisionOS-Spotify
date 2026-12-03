@@ -31,8 +31,9 @@ final class PerfMonitor: ObservableObject {
     }
 
     @Published private(set) var snapshot = Snapshot()
-    /// Receives the snapshot as JSON each second (the model forwards it to the page for Web Inspector).
+    /// Receives the snapshot as JSON each second when `isExportEnabled` is true.
     var exportJSON: ((String) -> Void)?
+    var isExportEnabled = false
 
     /// Frames longer than this count as hitches (≈ two missed 90 Hz frames).
     private static let hitchThreshold: Double = 0.025
@@ -54,8 +55,19 @@ final class PerfMonitor: ObservableObject {
     private var watchdog: Timer?
     private var lastStall: (time: Double, ms: Double)?
 
+    /// Reset accumulated counts when opening ImmersiveSpace so idle history doesn't skew the first snapshot.
+    func reset() {
+        frameTimes.removeAll(keepingCapacity: true)
+        frameCursor = 0
+        hitchTimes.removeAll(keepingCapacity: true)
+        sectionTotals.removeAll(keepingCapacity: true)
+        asyncTotals.removeAll(keepingCapacity: true)
+        lastPublish = CACurrentMediaTime()
+    }
+
     /// Call once per rendered update with RealityKit's frame delta.
     func recordFrame(deltaTime: Double) {
+        guard deltaTime.isFinite, deltaTime > 0, deltaTime < 1.0 else { return }
         if frameTimes.count < Self.frameWindow {
             frameTimes.append(deltaTime)
         } else {
@@ -159,31 +171,49 @@ final class PerfMonitor: ObservableObject {
         asyncTotals.removeAll(keepingCapacity: true)
 
         if next != snapshot { snapshot = next }
-        if let exportJSON { exportJSON(Self.json(next)) }
+        if isExportEnabled, let exportJSON { exportJSON(Self.json(next)) }
+    }
+
+    private static func finite(_ value: Double) -> Double {
+        value.isFinite ? value : 0
     }
 
     private static func sections(_ totals: [String: (calls: Int, total: Double, max: Double)]) -> [Section] {
         totals.map { name, value in
-            Section(name: name, calls: value.calls, averageMs: value.total / Double(value.calls) * 1000, maxMs: value.max * 1000)
+            let calls = max(value.calls, 1)
+            return Section(
+                name: name,
+                calls: value.calls,
+                averageMs: finite(value.total / Double(calls) * 1000),
+                maxMs: finite(value.max * 1000)
+            )
         }
         .sorted { $0.maxMs > $1.maxMs }
     }
 
     private static func json(_ snapshot: Snapshot) -> String {
         func sectionList(_ sections: [Section]) -> [[String: Any]] {
-            sections.map { ["name": $0.name, "calls": $0.calls, "avgMs": round($0.averageMs * 100) / 100, "maxMs": round($0.maxMs * 100) / 100] }
+            sections.map {
+                [
+                    "name": $0.name,
+                    "calls": $0.calls,
+                    "avgMs": round(finite($0.averageMs) * 100) / 100,
+                    "maxMs": round(finite($0.maxMs) * 100) / 100
+                ]
+            }
         }
         let object: [String: Any] = [
-            "fps": round(snapshot.fps * 10) / 10,
-            "avgFrameMs": round(snapshot.averageFrameMs * 100) / 100,
-            "p95FrameMs": round(snapshot.p95FrameMs * 100) / 100,
-            "worstFrameMs": round(snapshot.worstFrameMs * 100) / 100,
+            "fps": round(finite(snapshot.fps) * 10) / 10,
+            "avgFrameMs": round(finite(snapshot.averageFrameMs) * 100) / 100,
+            "p95FrameMs": round(finite(snapshot.p95FrameMs) * 100) / 100,
+            "worstFrameMs": round(finite(snapshot.worstFrameMs) * 100) / 100,
             "hitchesLastMinute": snapshot.hitchesLastMinute,
             "sections": sectionList(snapshot.sections),
             "async": sectionList(snapshot.asyncWork),
             "events": snapshot.events
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: object),
+        guard JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object),
               let text = String(data: data, encoding: .utf8) else { return "{}" }
         return text
     }
