@@ -97,7 +97,7 @@ final class SpectrumRingsVisualizer {
     }
 
     // 176-byte 16-byte-aligned uniform block matching Metal's `EdgeUniforms` (11 × SIMD4<Float>).
-    private struct EdgeUniforms: Sendable {
+    private struct EdgeUniforms {
         var timeData: SIMD4<Float>
         var audioData: SIMD4<Float>
         var modeData: SIMD4<Float>
@@ -109,109 +109,6 @@ final class SpectrumRingsVisualizer {
         var viewForward: SIMD4<Float>
         var shockRadii: SIMD4<Float>
         var shockAlphas: SIMD4<Float>
-    }
-
-    /// Dedicated off-main-thread Metal command encoder worker.
-    /// Moves `makeCommandBuffer()`, `LowLevelMesh.replace()`, `LowLevelTexture.replace()`, and `commit()`
-    /// completely off `@MainActor` onto a serial `.userInteractive` queue -> ZERO main-thread Metal hitches!
-    private final class MetalComputeWorker: @unchecked Sendable {
-        let deviceName: String
-        let commandQueue: MTLCommandQueue
-        let particlePipeline: MTLComputePipelineState
-        let palettePipeline: MTLComputePipelineState
-        let seedBuffer: MTLBuffer
-        let particleMesh: LowLevelMesh
-        let paletteLowLevelTexture: LowLevelTexture
-        let elementCount: Int
-
-        private let queue = DispatchQueue(label: "com.local.visionspotify.metal", qos: .userInteractive)
-        private let inFlightLock = OSAllocatedUnfairLock(initialState: 0)
-
-        init(
-            deviceName: String,
-            commandQueue: MTLCommandQueue,
-            particlePipeline: MTLComputePipelineState,
-            palettePipeline: MTLComputePipelineState,
-            seedBuffer: MTLBuffer,
-            particleMesh: LowLevelMesh,
-            paletteLowLevelTexture: LowLevelTexture,
-            elementCount: Int
-        ) {
-            self.deviceName = deviceName
-            self.commandQueue = commandQueue
-            self.particlePipeline = particlePipeline
-            self.palettePipeline = palettePipeline
-            self.seedBuffer = seedBuffer
-            self.particleMesh = particleMesh
-            self.paletteLowLevelTexture = paletteLowLevelTexture
-            self.elementCount = elementCount
-        }
-
-        func submit(uniforms: EdgeUniforms, refreshPalette: Bool, modeLabel: String) {
-            let allowed = inFlightLock.withLock { count -> Bool in
-                if count >= 1 { return false }
-                count += 1
-                return true
-            }
-            guard allowed else {
-                PerfMonitor.recordMetalBackpressureSkip()
-                return
-            }
-
-            queue.async { [self] in
-                var u = uniforms
-                let encodeStart = CACurrentMediaTime()
-                guard let commandBuffer = commandQueue.makeCommandBuffer(),
-                      let encoder = commandBuffer.makeComputeCommandEncoder() else {
-                    inFlightLock.withLock { $0 = max(0, $0 - 1) }
-                    return
-                }
-
-                if refreshPalette {
-                    let palTex = paletteLowLevelTexture.replace(using: commandBuffer)
-                    encoder.setComputePipelineState(palettePipeline)
-                    encoder.setTexture(palTex, index: 0)
-                    encoder.setBytes(&u, length: MemoryLayout<EdgeUniforms>.stride, index: 0)
-                    encoder.dispatchThreads(
-                        MTLSize(width: palTex.width, height: palTex.height, depth: 1),
-                        threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)
-                    )
-                }
-
-                let replaceStart = CACurrentMediaTime()
-                let vertexBuffer = particleMesh.replace(bufferIndex: 0, using: commandBuffer)
-                let replaceElapsed = CACurrentMediaTime() - replaceStart
-                encoder.setComputePipelineState(particlePipeline)
-                encoder.setBuffer(seedBuffer, offset: 0, index: 0)
-                encoder.setBuffer(vertexBuffer, offset: 0, index: 1)
-                encoder.setBytes(&u, length: MemoryLayout<EdgeUniforms>.stride, index: 2)
-                let tgWidth = min(particlePipeline.maxTotalThreadsPerThreadgroup, 256)
-                encoder.dispatchThreads(
-                    MTLSize(width: elementCount, height: 1, depth: 1),
-                    threadsPerThreadgroup: MTLSize(width: tgWidth, height: 1, depth: 1)
-                )
-
-                encoder.endEncoding()
-
-                let lockRef = inFlightLock
-                commandBuffer.addCompletedHandler { cb in
-                    lockRef.withLock { $0 = max(0, $0 - 1) }
-                    let gpuSec = cb.gpuEndTime - cb.gpuStartTime
-                    PerfMonitor.recordMetalGPU(seconds: gpuSec)
-                }
-                commandBuffer.commit()
-
-                let encodeElapsed = CACurrentMediaTime() - encodeStart
-                PerfMonitor.recordMetalEncode(
-                    deviceName: deviceName,
-                    modeName: modeLabel,
-                    particles: elementCount,
-                    triangles: elementCount * 2,
-                    replaceSeconds: replaceElapsed,
-                    encodeSeconds: encodeElapsed
-                )
-            }
-        }
     }
 
     let headPoseSink = VisualizerHeadPoseSink()
@@ -245,10 +142,17 @@ final class SpectrumRingsVisualizer {
         }
     }
 
-    // MARK: - Metal Worker
+    // MARK: - Metal Resources (MainActor-synchronized with RealityKit SceneEvents.Update!)
 
-    private let worker: MetalComputeWorker
+    private let device: MTLDevice
+    private let commandQueue: MTLCommandQueue
+    private let particlePipeline: MTLComputePipelineState
+    private let palettePipeline: MTLComputePipelineState
+    private let seedBuffer: MTLBuffer
+    private let particleMesh: LowLevelMesh
+    private let paletteLowLevelTexture: LowLevelTexture
     private let particleEntity: ModelEntity
+    private let inFlightLock = OSAllocatedUnfairLock(initialState: 0)
 
     // MARK: - Animation & Audio State
 
@@ -290,6 +194,8 @@ final class SpectrumRingsVisualizer {
               let library = device.makeDefaultLibrary() else {
             throw VisualizerError.metalUnavailable
         }
+        self.device = device
+        self.commandQueue = commandQueue
 
         guard let particleFn = library.makeFunction(name: "updateEdgeParticles") else {
             throw VisualizerError.shaderFunctionMissing("updateEdgeParticles")
@@ -298,8 +204,8 @@ final class SpectrumRingsVisualizer {
             throw VisualizerError.shaderFunctionMissing("renderPaletteStrip")
         }
 
-        let particlePipeline = try device.makeComputePipelineState(function: particleFn)
-        let palettePipeline = try device.makeComputePipelineState(function: paletteFn)
+        self.particlePipeline = try device.makeComputePipelineState(function: particleFn)
+        self.palettePipeline = try device.makeComputePipelineState(function: paletteFn)
 
         // 1. Pre-generate deterministic structural seeds once.
         var seeds = [ParticleSeed]()
@@ -325,6 +231,7 @@ final class SpectrumRingsVisualizer {
         ) else {
             throw VisualizerError.bufferAllocationFailed
         }
+        self.seedBuffer = seedBuffer
 
         // 2. Create crisp 256×64 HDR rgba16Float 4-lane architectural material strip
         //    (16 rows per lane = zero bleed; updated ONLY when album palette changes — 0 per-frame texture uploads!).
@@ -336,31 +243,22 @@ final class SpectrumRingsVisualizer {
         palDesc.mipmapLevelCount = 1
         palDesc.textureUsage = [.shaderRead, .shaderWrite]
         let palLLT = try LowLevelTexture(descriptor: palDesc)
+        self.paletteLowLevelTexture = palLLT
         let palTexRes = try TextureResource(from: palLLT)
 
         // 3. Single-draw-call 6,000-element LowLevelMesh with 100% OPAQUE UnlitMaterial:
         //    ZERO alpha-discard stalls (full M2 TBDR Early-Z HSR), ZERO black boxes, ZERO transparent overdraw!
         let mesh = try Self.makeParticleQuadMesh(elementCount: Self.elementCount)
+        self.particleMesh = mesh
         var mat = UnlitMaterial()
         mat.color = .init(tint: .white, texture: .init(palTexRes))
         mat.faceCulling = .none
         self.particleEntity = ModelEntity(mesh: try MeshResource(from: mesh), materials: [mat])
         root.addChild(particleEntity)
 
-        self.worker = MetalComputeWorker(
-            deviceName: device.name,
-            commandQueue: commandQueue,
-            particlePipeline: particlePipeline,
-            palettePipeline: palettePipeline,
-            seedBuffer: seedBuffer,
-            particleMesh: mesh,
-            paletteLowLevelTexture: palLLT,
-            elementCount: Self.elementCount
-        )
+        self.statusSummary = "Metal GPU ready (\(device.name), \(Self.elementCount) opaque 3D elements)"
 
-        self.statusSummary = "Metal GPU ready (\(device.name), \(Self.elementCount) opaque 3D elements, async queue)"
-
-        // Prime initial palette strip and geometry immediately on the background Metal queue.
+        // Prime initial palette strip and geometry safely on @MainActor.
         dispatchMetalFrame(isPlaying: true, bass: 0.35, mid: 0.30, high: 0.25)
     }
 
@@ -516,8 +414,25 @@ final class SpectrumRingsVisualizer {
     }
 
     private func dispatchMetalFrame(isPlaying: Bool, bass: Float, mid: Float, high: Float) {
+        let allowed = inFlightLock.withLock { count -> Bool in
+            if count >= Self.maxInFlightCommandBuffers { return false }
+            count += 1
+            return true
+        }
+        guard allowed else {
+            PerfMonitor.recordMetalBackpressureSkip()
+            return
+        }
+
+        let encodeStart = CACurrentMediaTime()
+        guard let commandBuffer = commandQueue.makeCommandBuffer(),
+              let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            inFlightLock.withLock { $0 = max(0, $0 - 1) }
+            return
+        }
+
         let pose = headPoseSink.read()
-        let uniforms = EdgeUniforms(
+        var uniforms = EdgeUniforms(
             timeData: SIMD4(time, 1.0 / 90.0, beatEnvelope, morphProgress),
             audioData: SIMD4(bass, mid, high, isPlaying ? 1.0 : 0.0),
             modeData: SIMD4(previousMode.shaderIndex, mode.shaderIndex, eyeHeight, ringRadius),
@@ -530,10 +445,51 @@ final class SpectrumRingsVisualizer {
             shockRadii: SIMD4(shockRadii.x, shockRadii.y, shockRadii.z, 0),
             shockAlphas: SIMD4(shockAlphas.x, shockAlphas.y, shockAlphas.z, 0)
         )
-        let shouldRefreshPalette = paletteDirty
-        if paletteDirty { paletteDirty = false }
-        // Non-blocking handoff to serial Metal queue: @MainActor spends < 0.01 ms and NEVER blocks on LowLevelMesh.replace!
-        worker.submit(uniforms: uniforms, refreshPalette: shouldRefreshPalette, modeLabel: mode.label)
+
+        if paletteDirty {
+            paletteDirty = false
+            let palTex = paletteLowLevelTexture.replace(using: commandBuffer)
+            encoder.setComputePipelineState(palettePipeline)
+            encoder.setTexture(palTex, index: 0)
+            encoder.setBytes(&uniforms, length: MemoryLayout<EdgeUniforms>.stride, index: 0)
+            encoder.dispatchThreads(
+                MTLSize(width: palTex.width, height: palTex.height, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)
+            )
+        }
+
+        let replaceStart = CACurrentMediaTime()
+        let vertexBuffer = particleMesh.replace(bufferIndex: 0, using: commandBuffer)
+        let replaceElapsed = CACurrentMediaTime() - replaceStart
+        encoder.setComputePipelineState(particlePipeline)
+        encoder.setBuffer(seedBuffer, offset: 0, index: 0)
+        encoder.setBuffer(vertexBuffer, offset: 0, index: 1)
+        encoder.setBytes(&uniforms, length: MemoryLayout<EdgeUniforms>.stride, index: 2)
+        let tgWidth = min(particlePipeline.maxTotalThreadsPerThreadgroup, 256)
+        encoder.dispatchThreads(
+            MTLSize(width: Self.elementCount, height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: tgWidth, height: 1, depth: 1)
+        )
+
+        encoder.endEncoding()
+
+        let lockRef = inFlightLock
+        commandBuffer.addCompletedHandler { cb in
+            lockRef.withLock { $0 = max(0, $0 - 1) }
+            let gpuSec = cb.gpuEndTime - cb.gpuStartTime
+            PerfMonitor.recordMetalGPU(seconds: gpuSec)
+        }
+        commandBuffer.commit()
+
+        let encodeElapsed = CACurrentMediaTime() - encodeStart
+        PerfMonitor.recordMetalEncode(
+            deviceName: device.name,
+            modeName: mode.label,
+            particles: Self.elementCount,
+            triangles: Self.elementCount * 2,
+            replaceSeconds: replaceElapsed,
+            encodeSeconds: encodeElapsed
+        )
     }
 
     // MARK: - LowLevelMesh Builder (1 Single Opaque Draw Call for 6,000 3D Geometric Elements)

@@ -209,6 +209,10 @@ final class PerfMonitor: ObservableObject {
         if let line = Self.encodeJSONLine(header) {
             writeLineAsync(line, filename: "perf-session.jsonl")
             writeLineAsync(line, filename: "perf-hitches.jsonl")
+            let initialSnap = Self.json(snapshot, session: sid, tSec: 0)
+            ioQueue.async {
+                Self.writeLatestSync(initialSnap)
+            }
         }
     }
 
@@ -307,13 +311,13 @@ final class PerfMonitor: ObservableObject {
         }
 
         let timer = DispatchSource.makeTimerSource(queue: watchdogQueue)
-        timer.schedule(deadline: .now() + .milliseconds(25), repeating: .milliseconds(25), leeway: .milliseconds(5))
+        timer.schedule(deadline: .now() + .milliseconds(50), repeating: .milliseconds(50), leeway: .milliseconds(10))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
             let checkNow = CACurrentMediaTime()
             let stallInfo: (ms: Double, section: String, lastDone: String, lastDoneMs: Double)? = Self.breadcrumbLock.withLock { b in
                 let gap = checkNow - b.lastHeartbeat
-                if gap > 0.032 && !b.stallReportedForHeartbeat {
+                if gap > 0.080 && !b.stallReportedForHeartbeat {
                     b.stallReportedForHeartbeat = true
                     let section = (b.activeName == "idle")
                         ? "system/SwiftUI/RealityKit (after \(b.lastFinishedName))"
@@ -530,6 +534,9 @@ final class PerfMonitor: ObservableObject {
         guard task_threads(mach_task_self_, &threads, &threadCount) == KERN_SUCCESS,
               let threadList = threads else { return 0 }
         defer {
+            for i in 0..<Int(threadCount) {
+                mach_port_deallocate(mach_task_self_, threadList[i])
+            }
             vm_deallocate(
                 mach_task_self_,
                 vm_address_t(bitPattern: threadList),
