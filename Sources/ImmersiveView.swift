@@ -12,6 +12,9 @@ struct ImmersiveView: View {
 
     @State private var scene = ImmersiveScene()
     @State private var updateSubscription: EventSubscription?
+    @State private var headTrackingSession: ARKitSession?
+    @State private var worldTracking: WorldTrackingProvider?
+    @State private var didMeasureEyeHeight = false
     @State private var ringDragStart: Float?
     /// What the current drag on a ring card is doing; decided by its first few centimetres of travel.
     @State private var dragMode: DragMode = .undecided
@@ -38,6 +41,21 @@ struct ImmersiveView: View {
             }
             updateSubscription = content.subscribe(to: SceneEvents.Update.self) { event in
                 MainActor.assumeIsolated {
+                    if let provider = worldTracking,
+                       provider.state == .running,
+                       let device = provider.queryDeviceAnchor(atTimestamp: CACurrentMediaTime()) {
+                        let t = device.originFromAnchorTransform
+                        let pos = SIMD3<Float>(t.columns.3.x, t.columns.3.y, t.columns.3.z)
+                        let rawFwd = SIMD3<Float>(-t.columns.2.x, -t.columns.2.y, -t.columns.2.z)
+                        if simd_length(rawFwd) > 0.001 {
+                            scene.updateViewPose(position: pos, forward: simd_normalize(rawFwd))
+                        }
+                        if !didMeasureEyeHeight {
+                            didMeasureEyeHeight = true
+                            model.debugLog("Eye height: \(String(format: "%.2f", pos.y)) m (live GPU frustum culling active)")
+                            scene.layout(eyeHeight: pos.y)
+                        }
+                    }
                     scene.tick(deltaTime: Float(event.deltaTime), isPlaying: model.isPlaying)
                 }
             }
@@ -185,6 +203,10 @@ struct ImmersiveView: View {
                 model.stopImmersiveLiveAudioPreservingPlayback()
             }
             model.bringMainWindowToFront()
+            headTrackingSession?.stop()
+            headTrackingSession = nil
+            worldTracking = nil
+            didMeasureEyeHeight = false
             PerfMonitor.shared.isExportEnabled = false
             PerfMonitor.shared.stopMainThreadWatchdog()
             updateSubscription?.cancel()
@@ -225,31 +247,21 @@ struct ImmersiveView: View {
             scene.setImmersionAmount(context.amount ?? 1)
         }
         .task {
-            await placeAtEyeLevel()
+            await startHeadTracking()
         }
     }
 
-    /// Read the head height once from world tracking (no permission needed in an immersive space)
-    /// so the ring top and the player sit at eye level whether sitting or standing.
-    private func placeAtEyeLevel() async {
+    /// Runs world tracking (no permission prompt needed in an ImmersiveSpace) to anchor layout at
+    /// eye level and feed live gaze pose into the Metal compute shader for GPU frustum culling.
+    private func startHeadTracking() async {
         let session = ARKitSession()
-        let worldTracking = WorldTrackingProvider()
+        let provider = WorldTrackingProvider()
+        headTrackingSession = session
+        worldTracking = provider
         do {
-            try await session.run([worldTracking])
+            try await session.run([provider])
         } catch {
             model.debugLog("World tracking unavailable: \(error)")
-            return
-        }
-        defer { session.stop() }
-        for _ in 0..<50 {
-            guard !Task.isCancelled else { return }
-            if let device = worldTracking.queryDeviceAnchor(atTimestamp: CACurrentMediaTime()) {
-                let eyeHeight = device.originFromAnchorTransform.columns.3.y
-                model.debugLog("Eye height: \(String(format: "%.2f", eyeHeight)) m")
-                scene.layout(eyeHeight: eyeHeight)
-                return
-            }
-            try? await Task.sleep(for: .milliseconds(100))
         }
     }
 
@@ -320,34 +332,31 @@ private struct ImmersiveStageTitleView: View, Equatable {
     let artist: String
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 5) {
             if !title.isEmpty {
                 Text(title)
-                    .font(.system(size: 32, weight: .bold))
+                    .font(.system(size: 44, weight: .bold))
                     .foregroundStyle(Color.white)
                     .lineLimit(1)
-                    .shadow(color: .black.opacity(0.95), radius: 3, y: 1)
-                    .shadow(color: .black.opacity(0.80), radius: 14, y: 4)
+                    .shadow(color: .black.opacity(0.60), radius: 10, y: 2)
                 if !album.isEmpty {
                     Text(album)
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.86))
+                        .font(.system(size: 30, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.84))
                         .lineLimit(1)
-                        .shadow(color: .black.opacity(0.95), radius: 3, y: 1)
-                        .shadow(color: .black.opacity(0.75), radius: 12, y: 3)
+                        .shadow(color: .black.opacity(0.55), radius: 8, y: 2)
                 }
                 if !artist.isEmpty {
                     Text(artist)
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.76))
+                        .font(.system(size: 26, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.72))
                         .lineLimit(1)
-                        .shadow(color: .black.opacity(0.95), radius: 3, y: 1)
-                        .shadow(color: .black.opacity(0.75), radius: 12, y: 3)
+                        .shadow(color: .black.opacity(0.55), radius: 8, y: 2)
                 }
             }
         }
         .multilineTextAlignment(.center)
-        .frame(width: 960, height: 140)
+        .frame(width: 1180, height: 185)
         .background(Color.clear)
     }
 }
@@ -384,11 +393,10 @@ private struct ImmersiveLyricsView: View, Equatable {
                 if let prev = lyric(at: currentIdx - 1) {
                     Text(prev)
                         .font(.system(size: 38, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.48))
+                        .foregroundStyle(Color.white.opacity(0.45))
                         .multilineTextAlignment(.center)
                         .lineLimit(1)
-                        .shadow(color: .black.opacity(0.95), radius: 3, y: 1)
-                        .shadow(color: .black.opacity(0.72), radius: 12, y: 3)
+                        .shadow(color: .black.opacity(0.58), radius: 10, y: 2)
                         .transition(.opacity)
                 }
 
@@ -399,8 +407,7 @@ private struct ImmersiveLyricsView: View, Equatable {
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .minimumScaleFactor(0.75)
-                        .shadow(color: .black.opacity(0.98), radius: 4, y: 2)
-                        .shadow(color: .black.opacity(0.85), radius: 18, y: 5)
+                        .shadow(color: .black.opacity(0.68), radius: 14, y: 4)
                         .id("active-\(currentIdx)")
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
@@ -411,11 +418,10 @@ private struct ImmersiveLyricsView: View, Equatable {
                     } label: {
                         Text(next)
                             .font(.system(size: 44, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.68))
+                            .foregroundStyle(Color.white.opacity(0.66))
                             .multilineTextAlignment(.center)
                             .lineLimit(1)
-                            .shadow(color: .black.opacity(0.95), radius: 3, y: 1)
-                            .shadow(color: .black.opacity(0.72), radius: 12, y: 3)
+                            .shadow(color: .black.opacity(0.58), radius: 10, y: 2)
                     }
                     .buttonStyle(.plain)
                     .transition(.opacity)
@@ -864,7 +870,7 @@ final class ImmersiveScene {
     private static let cardPitch: Float = 0.6
 
     private static let cardMesh = MeshResource.generatePlane(width: cardSize, height: cardSize, cornerRadius: 0.025)
-    private static let cardLabelMesh = MeshResource.generatePlane(width: 0.56, height: 0.15)
+    private static let cardLabelMesh = MeshResource.generatePlane(width: 0.62, height: 0.19)
     private static let badgePlateMesh = MeshResource.generatePlane(width: 0.1, height: 0.1, cornerRadius: 0.05)
 
     struct RingEntry: Equatable {
@@ -1056,8 +1062,8 @@ final class ImmersiveScene {
         let ringTopY = eyeHeight + 0.06
 
         // 1. Centered Song Title / Album / Artist cleanly above the focused ring card (+9 cm gap)
-        let titleScale: Float = 1.15 * distanceScale
-        let titleHalfHeight: Float = (140.0 / 1360.0) * 0.5 * titleScale
+        let titleScale: Float = 1.35 * distanceScale
+        let titleHalfHeight: Float = (185.0 / 1360.0) * 0.5 * titleScale
         let titleCenterY = ringTopY + 0.09 + titleHalfHeight
         stageTitleAnchor.scale = SIMD3(repeating: titleScale)
         stageTitleAnchor.position = [0, titleCenterY, -ringRadius + 0.08]
@@ -1106,6 +1112,10 @@ final class ImmersiveScene {
             skyRoot.components.set(OpacityComponent(opacity: clamped))
             floorGlow.isEnabled = clamped > 0.05
         }
+    }
+
+    func updateViewPose(position: SIMD3<Float>, forward: SIMD3<Float>) {
+        visualizer?.updateViewPose(position: position, forward: forward)
     }
 
     func setVisible(ring: Bool, stage showStage: Bool, visualizer showVisualizer: Bool, lyrics showLyrics: Bool, visualizerMode: SpectrumRingsVisualizer.Mode) {
@@ -1452,7 +1462,7 @@ final class ImmersiveScene {
         // Lightweight 2-triangle textured label quad (rendered off-thread) instead of heavy 3D font meshes:
         // Songs show centered Title / Album / Artist; Albums show centered Album / Artist.
         let labelPlane = ModelEntity(mesh: Self.cardLabelMesh, materials: [])
-        labelPlane.position = [0, -Self.cardSize / 2 - 0.09, 0.002]
+        labelPlane.position = [0, -Self.cardSize / 2 - 0.11, 0.002]
         labelPlane.isEnabled = false
         card.addChild(labelPlane)
 
@@ -1467,8 +1477,8 @@ final class ImmersiveScene {
                   let tex = try? await TextureResource(image: cgImage, options: .init(semantic: .color, mipmapsMode: .allocateAndGenerateAll)) else { return }
             var mat = UnlitMaterial()
             mat.color = .init(tint: .white, texture: .init(tex))
-            // Alpha-tested cutout discards transparent pixels in hardware: ZERO visible rectangle box & ZERO motion fade!
-            mat.opacityThreshold = 0.08
+            // Clean hardware alpha-cutout on high-res white text (zero outline, zero shadow halo, zero box!).
+            mat.opacityThreshold = 0.28
             labelPlane.model?.materials = [mat]
             labelPlane.isEnabled = true
         }
@@ -1506,8 +1516,8 @@ final class ImmersiveScene {
     }
 
     private nonisolated static func renderCardLabelImage(line1: String, line2: String, line3: String) -> CGImage? {
-        let width: CGFloat = 512
-        let height: CGFloat = 138
+        let width: CGFloat = 768
+        let height: CGFloat = 224
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
@@ -1517,37 +1527,28 @@ final class ImmersiveScene {
             style.alignment = .center
             style.lineBreakMode = .byTruncatingTail
 
-            let shadow = NSShadow()
-            shadow.shadowColor = UIColor.black.withAlphaComponent(0.75)
-            shadow.shadowBlurRadius = 6
-            shadow.shadowOffset = CGSize(width: 0, height: 2)
-
             var lines: [(text: String, font: UIFont, color: UIColor)] = []
             if !line1.isEmpty {
-                lines.append((line1, .systemFont(ofSize: 30, weight: .bold), .white))
+                lines.append((line1, .systemFont(ofSize: 48, weight: .bold), .white))
             }
             if !line2.isEmpty {
-                lines.append((line2, .systemFont(ofSize: 23, weight: .semibold), UIColor.white.withAlphaComponent(0.80)))
+                lines.append((line2, .systemFont(ofSize: 36, weight: .semibold), UIColor(white: 0.86, alpha: 1.0)))
             }
             if !line3.isEmpty {
-                lines.append((line3, .systemFont(ofSize: 21, weight: .medium), UIColor.white.withAlphaComponent(0.66)))
+                lines.append((line3, .systemFont(ofSize: 33, weight: .medium), UIColor(white: 0.72, alpha: 1.0)))
             }
 
-            let lineHeights: [CGFloat] = lines.map { $0.font.lineHeight + 3 }
+            let lineHeights: [CGFloat] = lines.map { $0.font.lineHeight + 5 }
             let totalH = lineHeights.reduce(0, +)
-            var y = max(4, (height - totalH) * 0.5)
+            var y = max(6, (height - totalH) * 0.5)
             for (idx, item) in lines.enumerated() {
-                // Crisp dark outline (negative strokeWidth draws fill + outline) keeps white text
-                // razor-sharp on ANY bright or dark background with zero rectangular box.
+                // Clean pure SF Pro typography (no stroke outline or hard-clipped drop shadow).
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: item.font,
                     .foregroundColor: item.color,
-                    .strokeColor: UIColor.black.withAlphaComponent(0.92),
-                    .strokeWidth: -5.0,
-                    .paragraphStyle: style,
-                    .shadow: shadow
+                    .paragraphStyle: style
                 ]
-                let rect = CGRect(x: 10, y: y, width: width - 20, height: lineHeights[idx])
+                let rect = CGRect(x: 16, y: y, width: width - 32, height: lineHeights[idx])
                 (item.text as NSString).draw(in: rect, withAttributes: attrs)
                 y += lineHeights[idx]
             }

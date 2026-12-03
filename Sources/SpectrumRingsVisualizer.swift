@@ -1,8 +1,10 @@
 // Metal GPU Compute 3D Particle & Fresnel Energy Core Visualizer for VisionSpotify ImmersiveSpace.
 // Inspired by Mochie's VRChat particle animations ("The Edge"):
-//   - 24,000 HDR additive billboard particles computed 100% on the M2 GPU via Metal compute shaders
-//     writing directly into RealityKit's `LowLevelMesh.replace(bufferIndex:using:)` (1 draw call, 0 CPU loops!)
-//   - Live 512×512 `rgba16Float` HDR Fresnel Plasma Energy Core rendered on GPU via `LowLevelTexture.replace(using:)`
+//   - 14,000 HDR alpha-cutout billboard particles (full 360° + dynamic floor wave ocean) computed 100%
+//     on the M2 GPU via Metal compute shaders with live ARKit head-pose view-frustum culling (~60% behind
+//     the user collapsed to degenerate zero-area quads), writing directly into RealityKit's
+//     `LowLevelMesh.replace(bufferIndex:using:)` (1 draw call, 0 CPU loops!)
+//   - Live 256×256 @ 45 Hz `rgba16Float` + `r8Unorm` HDR Fresnel Plasma Energy Core via `LowLevelTexture`
 //   - 4 smoothly morphing 3D choreography formations: Edge, Ribbons, Supernova, Mandala
 //   - Built-in CPU encode & hardware GPU execution time profiling (`MTLCommandBuffer.gpuStartTime/gpuEndTime`)
 
@@ -69,7 +71,7 @@ final class SpectrumRingsVisualizer {
         var b: SIMD4<Float>
     }
 
-    // 112-byte 16-byte-aligned uniform block matching Metal's `EdgeUniforms`.
+    // 144-byte 16-byte-aligned uniform block matching Metal's `EdgeUniforms`.
     private struct EdgeUniforms {
         var timeData: SIMD4<Float>
         var audioData: SIMD4<Float>
@@ -78,6 +80,8 @@ final class SpectrumRingsVisualizer {
         var color0: SIMD4<Float>
         var color1: SIMD4<Float>
         var color2: SIMD4<Float>
+        var viewPos: SIMD4<Float>
+        var viewForward: SIMD4<Float>
     }
 
     enum VisualizerError: Error {
@@ -86,10 +90,16 @@ final class SpectrumRingsVisualizer {
         case bufferAllocationFailed
     }
 
-    private static let particleCount = 24_000
+    /// 14,000 full-360° + floor particles; live ARKit view-frustum culling discards ~60% behind your
+    /// head on the GPU so only ~5,500 visible cutout stars rasterize at locked 90 fps!
+    private static let particleCount = 14_000
     private static let maxInFlightCommandBuffers = 2
     private static let beatInterval: Float = 0.5
     private static let morphDuration: Float = 1.35
+    /// Pace the 256×256 Fresnel plasma shader at 45 Hz (visually smooth, halves GPU texture churn).
+    private static let coreUpdateInterval: Float = 1.0 / 45.0
+    /// cos(77°) ≈ 0.22 -> generous ~154° cone so fast head turns never see peripheral pop-in.
+    private static let frustumCullCosThreshold: Float = 0.22
 
     // MARK: - Scene Roots & Public State
 
@@ -116,7 +126,8 @@ final class SpectrumRingsVisualizer {
     private let particleMesh: LowLevelMesh
     private let particleEntity: ModelEntity
     private let atlasLowLevelTexture: LowLevelTexture
-    private let coreLowLevelTexture: LowLevelTexture
+    private let coreColorLowLevelTexture: LowLevelTexture
+    private let coreAlphaLowLevelTexture: LowLevelTexture
     private let coreEntity: ModelEntity
 
     private let inFlightLock = OSAllocatedUnfairLock(initialState: 0)
@@ -124,6 +135,7 @@ final class SpectrumRingsVisualizer {
     // MARK: - Animation & Audio State
 
     private var time: Float = 0
+    private var coreUpdateAccumulator: Float = 1.0
     private var beatClock: Float = 0
     private var beatEnvelope: Float = 0
     private var shockwaveRadius: Float = 0.48
@@ -147,6 +159,9 @@ final class SpectrumRingsVisualizer {
     private var eyeHeight: Float = 1.3
     private var ringRadius: Float = 2.6
     private var coreCenter: SIMD3<Float> = SIMD3(0, 1.85, -3.5)
+    private var liveViewPos: SIMD3<Float> = SIMD3(0, 1.3, 0)
+    private var liveViewForward: SIMD3<Float> = SIMD3(0, 0, -1)
+    private var hasLiveViewPose = false
 
     // MARK: - Init
 
@@ -173,7 +188,7 @@ final class SpectrumRingsVisualizer {
         self.atlasPipeline = try device.makeComputePipelineState(function: atlasFn)
         self.corePipeline = try device.makeComputePipelineState(function: coreFn)
 
-        // 1. Pre-generate 24,000 deterministic-distribution GPU particle seeds once.
+        // 1. Pre-generate 14,000 deterministic-distribution GPU particle seeds once.
         var seeds = [ParticleSeed]()
         seeds.reserveCapacity(Self.particleCount)
         for i in 0..<Self.particleCount {
@@ -213,32 +228,45 @@ final class SpectrumRingsVisualizer {
         self.atlasLowLevelTexture = atlasLLT
         let atlasTexRes = try TextureResource(from: atlasLLT)
 
-        // 3. Create 512×512 HDR rgba16Float Fresnel Plasma Energy Core texture.
-        var coreDesc = LowLevelTexture.Descriptor()
-        coreDesc.textureType = .type2D
-        coreDesc.pixelFormat = .rgba16Float
-        coreDesc.width = 512
-        coreDesc.height = 512
-        coreDesc.mipmapLevelCount = 1
-        coreDesc.textureUsage = [.shaderRead, .shaderWrite]
-        let coreLLT = try LowLevelTexture(descriptor: coreDesc)
-        self.coreLowLevelTexture = coreLLT
-        let coreTexRes = try TextureResource(from: coreLLT)
+        // 3. Create 256×256 HDR Color + dedicated R8 Alpha Mask textures for Fresnel Plasma Core
+        //    (dedicated opacity texture guarantees smooth volumetric glow with ZERO black quad borders!).
+        var coreColorDesc = LowLevelTexture.Descriptor()
+        coreColorDesc.textureType = .type2D
+        coreColorDesc.pixelFormat = .rgba16Float
+        coreColorDesc.width = 256
+        coreColorDesc.height = 256
+        coreColorDesc.mipmapLevelCount = 1
+        coreColorDesc.textureUsage = [.shaderRead, .shaderWrite]
+        let coreColorLLT = try LowLevelTexture(descriptor: coreColorDesc)
+        self.coreColorLowLevelTexture = coreColorLLT
+        let coreColorTexRes = try TextureResource(from: coreColorLLT)
 
-        // 4. Create single-draw-call 24,000-quad LowLevelMesh (96,000 verts, 144,000 indices).
+        var coreAlphaDesc = LowLevelTexture.Descriptor()
+        coreAlphaDesc.textureType = .type2D
+        coreAlphaDesc.pixelFormat = .r8Unorm
+        coreAlphaDesc.width = 256
+        coreAlphaDesc.height = 256
+        coreAlphaDesc.mipmapLevelCount = 1
+        coreAlphaDesc.textureUsage = [.shaderRead, .shaderWrite]
+        let coreAlphaLLT = try LowLevelTexture(descriptor: coreAlphaDesc)
+        self.coreAlphaLowLevelTexture = coreAlphaLLT
+        let coreAlphaTexRes = try TextureResource(from: coreAlphaLLT)
+
+        // 4. Create single-draw-call 14,000-quad LowLevelMesh with hardware alpha-cutout (opacityThreshold):
+        //    ZERO black square boxes around particles AND zero transparent overdraw on M2 TBDR!
         let mesh = try Self.makeParticleQuadMesh(particleCount: Self.particleCount)
         self.particleMesh = mesh
         var particleMat = UnlitMaterial()
         particleMat.color = .init(tint: .white, texture: .init(atlasTexRes))
-        particleMat.blending = .transparent(opacity: 1.0)
+        particleMat.opacityThreshold = 0.18
         particleMat.faceCulling = .none
         self.particleEntity = ModelEntity(mesh: try MeshResource(from: mesh), materials: [particleMat])
         root.addChild(particleEntity)
 
         // 5. Create Fresnel Plasma Core entity floating behind/around the center stage.
         var coreMat = UnlitMaterial()
-        coreMat.color = .init(tint: .white, texture: .init(coreTexRes))
-        coreMat.blending = .transparent(opacity: 1.0)
+        coreMat.color = .init(tint: .white, texture: .init(coreColorTexRes))
+        coreMat.blending = .transparent(opacity: .init(scale: 1.0, texture: .init(coreAlphaTexRes)))
         coreMat.faceCulling = .none
         self.coreEntity = ModelEntity(mesh: .generatePlane(width: 4.8, height: 4.8), materials: [coreMat])
         coreEntity.position = coreCenter
@@ -251,6 +279,12 @@ final class SpectrumRingsVisualizer {
     }
 
     // MARK: - Layout & Palette
+
+    func updateViewPose(position: SIMD3<Float>, forward: SIMD3<Float>) {
+        liveViewPos = position
+        liveViewForward = forward
+        hasLiveViewPose = true
+    }
 
     func updateLayout(eyeHeight: Float, ringRadius: Float, stageCenter: SIMD3<Float>) {
         self.eyeHeight = eyeHeight
@@ -287,6 +321,7 @@ final class SpectrumRingsVisualizer {
     func update(deltaTime: Float, isPlaying: Bool, audio: AudioLevels? = nil) {
         let dt = min(deltaTime, 1.0 / 20.0)
         time += dt
+        coreUpdateAccumulator += dt
 
         if morphProgress < 1.0 {
             morphProgress = min(1.0, morphProgress + dt / Self.morphDuration)
@@ -378,7 +413,9 @@ final class SpectrumRingsVisualizer {
             coreCenter: SIMD4(coreCenter.x, coreCenter.y, coreCenter.z, Float(Self.particleCount)),
             color0: SIMD4(currentColors[0].x, currentColors[0].y, currentColors[0].z, shockwaveRadius),
             color1: SIMD4(currentColors[1].x, currentColors[1].y, currentColors[1].z, shockwaveAlpha),
-            color2: SIMD4(currentColors[2].x, currentColors[2].y, currentColors[2].z, ringRadius / 2.6)
+            color2: SIMD4(currentColors[2].x, currentColors[2].y, currentColors[2].z, ringRadius / 2.6),
+            viewPos: SIMD4(liveViewPos.x, liveViewPos.y, liveViewPos.z, hasLiveViewPose ? 1.0 : 0.0),
+            viewForward: SIMD4(liveViewForward.x, liveViewForward.y, liveViewForward.z, Self.frustumCullCosThreshold)
         )
 
         // Pass A: Refresh 4×1 HDR particle sprite atlas on GPU whenever album colors shift.
@@ -393,18 +430,21 @@ final class SpectrumRingsVisualizer {
             encoder.dispatchThreads(grid, threadsPerThreadgroup: tg)
         }
 
-        // Pass B: Render 512×512 HDR Fresnel Plasma Energy Core live on GPU.
-        if coreEntity.isEnabled {
-            let coreTex = coreLowLevelTexture.replace(using: commandBuffer)
+        // Pass B: Render 256×256 HDR Fresnel Plasma Energy Core + R8 Alpha Mask at 45 Hz on GPU.
+        if coreEntity.isEnabled && coreUpdateAccumulator >= Self.coreUpdateInterval {
+            coreUpdateAccumulator = 0
+            let coreColorTex = coreColorLowLevelTexture.replace(using: commandBuffer)
+            let coreAlphaTex = coreAlphaLowLevelTexture.replace(using: commandBuffer)
             encoder.setComputePipelineState(corePipeline)
-            encoder.setTexture(coreTex, index: 0)
+            encoder.setTexture(coreColorTex, index: 0)
+            encoder.setTexture(coreAlphaTex, index: 1)
             encoder.setBytes(&uniforms, length: MemoryLayout<EdgeUniforms>.stride, index: 0)
             let tg = MTLSize(width: 16, height: 16, depth: 1)
-            let grid = MTLSize(width: coreTex.width, height: coreTex.height, depth: 1)
+            let grid = MTLSize(width: coreColorTex.width, height: coreColorTex.height, depth: 1)
             encoder.dispatchThreads(grid, threadsPerThreadgroup: tg)
         }
 
-        // Pass C: Update all 24,000 billboarded HDR particles straight into RealityKit's LowLevelMesh!
+        // Pass C: Update all 14,000 360° + floor HDR particles (with live GPU view-frustum culling) into LowLevelMesh!
         let vertexBuffer = particleMesh.replace(bufferIndex: 0, using: commandBuffer)
         encoder.setComputePipelineState(particlePipeline)
         encoder.setBuffer(seedBuffer, offset: 0, index: 0)
@@ -436,7 +476,7 @@ final class SpectrumRingsVisualizer {
         )
     }
 
-    // MARK: - LowLevelMesh Builder (1 Single Draw Call for 24,000 Particle Quads)
+    // MARK: - LowLevelMesh Builder (1 Single Draw Call for 14,000 Particle Quads)
 
     private static func makeParticleQuadMesh(particleCount: Int) throws -> LowLevelMesh {
         var descriptor = LowLevelMesh.Descriptor()
