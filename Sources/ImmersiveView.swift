@@ -585,8 +585,8 @@ private struct ImmersiveControls: View {
                     Button {
                         if !model.immersiveShowsVisualizer {
                             model.immersiveShowsVisualizer = true
-                            model.immersiveVisualizerMode = .edge
-                        } else if model.immersiveVisualizerMode == .mandala {
+                            model.immersiveVisualizerMode = .auto
+                        } else if model.immersiveVisualizerMode == .vortex {
                             model.immersiveShowsVisualizer = false
                         } else {
                             model.immersiveVisualizerMode = model.immersiveVisualizerMode.next

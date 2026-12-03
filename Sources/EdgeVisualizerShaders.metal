@@ -7,49 +7,53 @@ struct ParticleVertex {
     packed_float2 uv;
 };
 
-// 32-byte per-element deterministic seed & structural role attributes.
+// 32-byte per-element immutable deterministic seed.
 struct ParticleSeed {
     float4 a; // x: u1 [0..1], y: u2 [0..1], z: u3 [0..1], w: u4 [0..1]
-    float4 b; // x: speedScale, y: sizeScale, z: phase, w: layerTag
+    float4 b; // x: speedScale, y: sizeScale, z: phase [0..2π], w: variant [0..1]
 };
 
 // 176-byte 16-byte-aligned uniform block shared between Swift & Metal (11 × float4).
 struct EdgeUniforms {
     float4 timeData;    // x: time, y: dt, z: beatEnvelope, w: morphT [0..1]
     float4 audioData;   // x: bass, y: mid, z: high, w: isPlaying (0 or 1)
-    float4 modeData;    // x: fromMode (0..3), y: toMode (0..3), z: eyeHeight, w: ringRadius
-    float4 coreCenter;  // xyz: 3D kinetic ring center, w: elementCount
-    float4 color0;      // rgb: deep moody jewel base, w: smoothEnergy
-    float4 color1;      // rgb: refined hero accent filament, w: ringSpinAccum
-    float4 color2;      // rgb: ice-silver highlight core, w: distanceScale
+    float4 modeData;    // x: fromChapter (0..3), y: toChapter (0..3), z: eyeHeight, w: ringRadius
+    float4 coreCenter;  // xyz: centerpiece ring/singularity center, w: elementCount (6400)
+    float4 color0;      // rgb: monochrome deep hue, w: smoothEnergy
+    float4 color1;      // rgb: monochrome luminous filament hue, w: spinPhase
+    float4 color2;      // rgb: pure blazing white-tinted tip, w: distanceScale
     float4 viewPos;     // xyz: live ARKit eye position, w: poseValid (0 or 1)
     float4 viewForward; // xyz: live ARKit normalized forward dir, w: cullCosThreshold
     float4 shockRadii;  // xyz: 3 cascading beat shockwave normalized radii [0..1.4]
     float4 shockAlphas; // xyz: 3 cascading beat shockwave alphas [0..1]
 };
 
-// Structural layer boundaries inside the single 6,000-element opaque LowLevelMesh:
-//   [0    .. 576)  : Main 72-sector × 8-tier 3D Kinetic Equalizer / Eclipse Monolith Ring
-//   [576  .. 1116) : 3 Counter-Rotating 3D Gyroscopic Gimbal Arcs (3 × 180 segments)
-//   [1116 .. 1596) : 3 Live Cascading Beat Shockwave Rings (3 × 160 arc segments)
-//   [1596 .. 3756) : 24 Concentric × 90-node 360° Obsidian-Energy Geometric Floor Wave Grid
-//   [3756 .. 6000) : 12 Coherent 360° Architectural Energy Streams & Overhead Cathedral Arches
+// Unified 6,400-element pure `.opaque` LowLevelMesh (1 single draw call, 0 alpha-discard, 100% M2 Early-Z HSR):
+//   [0    .. 3520) : Pool A — 220 continuous 16-segment curved 3D ribbon trails (lines, firework tails, spiral filaments)
+//   [3520 .. 6400) : Pool B — 2,880 razor-crisp camera-facing micro-dots (floor ocean ripples, stardust ring, sparks)
+//
+// Chapters (cycled organically in Auto mode or locked individually):
+//   0 = Lines     (parabolic floor arc threads + rising curl-noise tendrils with glowing white head tips)
+//   1 = Dots      (concentric rippling micro-dot floor ocean + shimmering granular stardust ring in pure 0,0,0 void)
+//   2 = Fireworks (staggered 3D gravity-drooping trailing firework blooms + glitter sparks + dark pinpoint floor)
+//   3 = Vortex    (monochrome black-eye spiral vortex that coils tight when calm and unfolds 360° on bass/drops)
 
-constant uint kRingEnd   = 576u;
-constant uint kGyroEnd   = 1116u;
-constant uint kShockEnd  = 1596u;
-constant uint kFloorEnd  = 3756u;
+constant uint kRibbonCount = 220u;
+constant uint kRibbonSegs  = 16u;
+constant uint kRibbonEnd   = 3520u; // 220 * 16
 
-// MARK: - Math Helpers
+// MARK: - Helpers
+
+static inline float hash11(float p) {
+    p = fract(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return fract(p);
+}
 
 static inline float3 rotX(float3 v, float a) {
     float c = cos(a), s = sin(a);
     return float3(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
-}
-
-static inline float3 rotY(float3 v, float a) {
-    float c = cos(a), s = sin(a);
-    return float3(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
 }
 
 static inline float3 rotZ(float3 v, float a) {
@@ -57,17 +61,6 @@ static inline float3 rotZ(float3 v, float a) {
     return float3(v.x * c - v.y * s, v.x * s + v.y * c, v.z);
 }
 
-// Synthesized coherent multi-band spectrum response around angle `theta` [0..2π]
-static inline float sampleRingSpectrum(float theta, float t, float bass, float mid, float high, float beat) {
-    // Symmetric mirror across vertical axis for architectural balance
-    float sym = abs(sin(theta));
-    float lowBand  = pow(0.5 + 0.5 * cos(theta * 2.0 - t * 1.4), 1.6) * (0.45 + 0.85 * bass + 0.45 * beat);
-    float midBand  = pow(0.5 + 0.5 * sin(theta * 5.0 + t * 2.6), 2.0) * (0.30 + 0.90 * mid);
-    float highBand = pow(0.5 + 0.5 * cos(theta * 11.0 - t * 4.2), 3.0) * (0.18 + 0.95 * high) * (0.55 + 0.45 * sym);
-    return clamp(lowBand * 0.62 + midBand * 0.48 + highBand * 0.42, 0.08, 1.85);
-}
-
-// Evaluates the strongest shockwave crest passing radius `normR` [0..1.4]
 static inline float sampleShockCrest(float normR, float3 radii, float3 alphas, float sharpness) {
     float w0 = exp(-abs(normR - radii.x) * sharpness) * alphas.x;
     float w1 = exp(-abs(normR - radii.y) * sharpness) * alphas.y;
@@ -75,7 +68,24 @@ static inline float sampleShockCrest(float normR, float3 radii, float3 alphas, f
     return max(w0, max(w1, w2));
 }
 
-// MARK: - Kernel 1: Crisp Architectural HDR Material Strip (256×64 rgba16Float, updated ONLY on album change)
+// Smooth organic 3D curl-like displacement for rising tendrils & flowing filaments
+static inline float3 curlOffset(float3 p, float t, float phase) {
+    float wx = sin(p.y * 1.15 + t * 1.35 + phase) * 0.24 + cos(p.z * 0.85 - t * 0.95 + phase * 1.7) * 0.14;
+    float wz = cos(p.y * 1.05 - t * 1.20 + phase * 1.3) * 0.24 + sin(p.x * 0.90 + t * 1.05 + phase) * 0.14;
+    float wy = sin(p.x * 0.70 + p.z * 0.70 + t * 0.80 + phase) * 0.08;
+    return float3(wx, wy, wz);
+}
+
+// 5 staggered 3D firework burst origins around the room (all well outside horizontal head comfort zone!)
+static inline float3 fireworkOrigin(uint b, float3 coreCenter, float scale) {
+    if (b == 0u) return coreCenter + float3(0.0, 0.55 * scale, -0.35 * scale);
+    if (b == 1u) return coreCenter + float3(-2.85 * scale, 0.25 * scale, 0.45 * scale);
+    if (b == 2u) return coreCenter + float3(2.85 * scale, 0.25 * scale, 0.45 * scale);
+    if (b == 3u) return float3(-2.6, 3.6, 1.8);
+    return float3(2.6, 3.8, 1.6);
+}
+
+// MARK: - Kernel 1: Monochrome Architectural HDR Material Strip (256×64 rgba16Float, updated ONLY on album change)
 
 kernel void renderPaletteStrip(
     texture2d<half, access::write> outStrip [[texture(0)]],
@@ -89,47 +99,43 @@ kernel void renderPaletteStrip(
     float uCoord = (float(gid.x) + 0.5) / float(w);
     uint lane = min((gid.y * 4u) / h, 3u);
 
-    // Tack-sharp architectural profile: clean solid edge-to-edge body + crisp tight inner hairline
-    // (eliminates soft/blurry grazing-angle Gaussian smearing on floor rails & 3D ring segments!)
-    float dCenter = abs(uCoord - 0.5) * 2.0; // 0 at center, 1 at edge
-    float body = 1.0 - smoothstep(0.72, 0.98, dCenter) * 0.25;
-    float hairline = 1.0 - smoothstep(0.0, 0.22, dCenter);
+    // Crisp filament cross-section: clean core + razor-bright inner spine, zero muddy blur
+    float dCenter = abs(uCoord - 0.5) * 2.0;
+    float body = 1.0 - smoothstep(0.68, 0.98, dCenter) * 0.32;
+    float spine = 1.0 - smoothstep(0.0, 0.28, dCenter);
 
     float3 col;
     if (lane == 0u) {
-        // Lane 0: Deep moody monolith jewel tone (crisp solid body + subtle bright inner spine)
-        float3 base = u.color0.rgb;
-        col = base * (0.78 * body + 0.42 * hairline);
+        // Lane 0: Deep twilight monochrome tail / trough
+        col = u.color0.rgb * (0.58 * body + 0.48 * spine);
     } else if (lane == 1u) {
-        // Lane 1: Refined hero accent filament
-        float3 acc = u.color1.rgb;
-        col = mix(acc * (0.85 * body), u.color2.rgb * 1.35, hairline * 0.48);
+        // Lane 1: Luminous monochrome filament (Mochie signature lavender/album-tinted glow)
+        col = mix(u.color1.rgb * (0.82 * body), u.color2.rgb * 1.25, spine * 0.45);
     } else if (lane == 2u) {
-        // Lane 2: Razor-hot ice-silver beat/shockwave crest highlight
-        col = mix(u.color1.rgb * 0.95, u.color2.rgb * 1.72, 0.45 + 0.55 * hairline);
+        // Lane 2: Blazing crisp white head spark / tip (exact Mochie bright `•` filament lead!)
+        col = mix(u.color1.rgb * 1.15, u.color2.rgb * 1.78, 0.55 + 0.45 * spine);
     } else {
-        // Lane 3: Crisp dark obsidian-slate architectural grid line (clean metallic contrast against 0,0,0 black)
-        float3 obsidian = mix(float3(0.085, 0.105, 0.145), u.color0.rgb * 0.40, 0.42);
-        col = obsidian * (0.72 * body + 0.55 * hairline);
+        // Lane 3: Ultra-faint distant starlight / tail fade into 0,0,0 black
+        col = u.color0.rgb * (0.28 * body + 0.24 * spine);
     }
 
     outStrip.write(half4(half3(col), half(1.0)), gid);
 }
 
-// MARK: - Geometric Element Output Helper
+// MARK: - Pool A: Continuous 16-Segment Curved 3D Ribbon Evaluators
 
-struct GeomQuad {
-    float3 center;
-    float3 halfAxisA; // length / tangent half-vector
-    float3 halfAxisB; // width / side half-vector
-    float laneV;      // 0.125 (jewel), 0.375 (hero accent), 0.625 (ice-white crest), 0.875 (obsidian)
-    bool isDiamond;   // true = sharp crystalline diamond/blade, false = clean rectangular arc bar
+struct RibbonSample {
+    float3 pos;
+    float width;
+    float laneV;
+    bool visible;
 };
 
-// Evaluates Layer 1: Main 72-sector × 8-tier 3D Kinetic Equalizer / Eclipse Ring
-static inline GeomQuad evalMainRing(
-    int mode,
-    uint localIdx,
+static inline RibbonSample evalRibbonPoint(
+    int chapter,
+    uint strand,
+    float segT, // 0.0 = leading head tip, 1.0 = trailing tail end
+    ParticleSeed s,
     float t,
     float spin,
     float bass,
@@ -140,279 +146,174 @@ static inline GeomQuad evalMainRing(
     float3 coreCenter,
     float scale
 ) {
-    uint sector = localIdx / 8u;     // 0..71 around ring
-    uint tier = localIdx % 8u;       // 0..7 radial/depth tiers per sector
-    float fSector = float(sector);
-    float fTier = float(tier) / 7.0; // 0 = inner edge, 1 = outer crown
+    float u1 = s.a.x;
+    float u2 = s.a.y;
+    float u3 = s.a.z;
+    float speed = abs(s.b.x);
+    float phase = s.b.z;
 
-    float baseAngle = (fSector / 72.0) * 6.2831853;
-    float spec = sampleRingSpectrum(baseAngle + t * 0.35, t, bass, mid, high, beat);
-    float tierFade = 1.0 - fTier;
+    RibbonSample out;
+    out.visible = true;
 
-    float3 localPos;
-    float3 tangent;
-    float3 radialDir;
-    float halfLen;
-    float halfWid;
-    float laneV = 0.125; // jewel base
-    bool isDiamond = false;
+    if (chapter == 0) {
+        // CHAPTER 0: "LINES" — Parabolic glowing floor arcs + slender rising curl-noise tendrils!
+        if (strand < 110u) {
+            // 110 graceful parabolic arcs sweeping across the 360° floor (like Ref Image 1 & 2 foreground!)
+            float cycleRate = (0.18 + 0.14 * bass) * (0.75 + 0.55 * speed);
+            float headLife = fract(u3 + t * cycleRate);
+            float life = max(0.0, headLife - segT * 0.34);
 
-    if (mode == 0) {
-        // MODE 0: "THE EDGE" — Articulated 3D Eclipse Monolith Ring with dynamic radial frequency blades
-        float a = baseAngle + spin * 0.22;
-        float ca = cos(a), sa = sin(a);
-        radialDir = float3(ca, sa, 0.0);
-        tangent = float3(-sa, ca, 0.0);
+            float az = u1 * 6.2831853 + sin(phase + t * 0.08) * 0.15;
+            float arcSpan = 2.6 + u2 * 7.8;
+            float rStart = 0.75 + fract(u2 * 3.7) * 2.4;
+            float r = rStart + life * arcSpan;
 
-        float baseR = (1.38 + fTier * (0.28 + 0.58 * spec) + beat * 0.14) * scale;
-        // 3D depth wave: alternating tiers step forward/backward like architectural louvered fins
-        float zOffset = ((tier & 1u) == 0u ? 1.0 : -1.0) * (0.04 + 0.16 * fTier * spec)
-                      + sin(baseAngle * 3.0 - t * 1.9) * (0.12 + 0.18 * mid);
-        localPos = float3(ca * baseR, sa * baseR, zOffset * scale);
+            // Graceful parabolic arch rising from floor and curving back down cleanly
+            float archCurve = sin(life * 3.14159265);
+            float peakH = (0.22 + 0.62 * u2) * (0.85 + 0.45 * bass + 0.25 * beat);
+            float lateralBend = sin(life * 3.14159 + phase) * 0.42;
+            float ca = cos(az), sa = sin(az);
+            float3 radial = float3(sa, 0.0, -ca);
+            float3 tang = float3(ca, 0.0, sa);
 
-        // Subtle dynamic 3D yaw/pitch breathing of the whole monolith ring
-        localPos = rotY(localPos, sin(t * 0.32) * (0.14 + 0.12 * mid));
-        localPos = rotX(localPos, cos(t * 0.25) * (0.08 + 0.08 * bass));
-
-        halfLen = (0.052 + 0.045 * spec) * scale * (0.65 + 0.55 * fTier);
-        halfWid = (0.011 + 0.014 * tierFade + 0.008 * beat) * scale;
-        if (tier >= 6u) {
-            // Outer crown blades flare radially like sharp monolith needles
-            float3 tmp = tangent;
-            tangent = radialDir;
-            radialDir = tmp;
-            halfLen = (0.075 + 0.18 * spec * (0.5 + high)) * scale;
-            halfWid = (0.009 + 0.006 * beat) * scale;
-            isDiamond = true;
-            laneV = (spec > 0.92 || beat > 0.55) ? 0.625 : 0.375;
-        } else if (tier <= 1u) {
-            laneV = (beat > 0.45) ? 0.625 : 0.375;
+            out.pos = radial * r + tang * lateralBend + float3(0.0, 0.02 + archCurve * peakH, 0.0);
+            float env = smoothstep(0.0, 0.08, headLife) * (1.0 - smoothstep(0.86, 1.0, headLife));
+            float taper = (1.0 - segT * 0.85) * env;
+            out.width = (0.0050 + 0.0025 * beat) * taper;
+            out.laneV = (segT < 0.08) ? 0.625 : ((segT < 0.52) ? 0.375 : ((segT < 0.82) ? 0.125 : 0.875));
+            out.visible = (env > 0.02 && life > 0.001);
         } else {
-            laneV = (tier == 3u || tier == 4u) ? 0.875 : 0.125;
+            // 110 slender rising curl-noise tendrils reaching up into the pitch-black sky (Ref Image 1 & 2!)
+            float riseRate = (0.14 + 0.14 * mid + 0.08 * bass) * (0.65 + 0.65 * speed);
+            float headLife = fract(u3 + t * riseRate);
+            float life = max(0.0, headLife - segT * 0.30);
+
+            float az = u1 * 6.2831853;
+            float baseR = 3.0 + pow(u2, 0.85) * 6.8;
+            float maxH = (2.8 + u2 * 4.4) * (0.85 + 0.35 * energy + 0.25 * beat);
+            float y = 0.03 + pow(life, 0.92) * maxH;
+
+            float3 basePos = float3(sin(az) * baseR, y, -cos(az) * baseR);
+            // Smooth organic curl wiggle increases as the tendril climbs skyward
+            float3 wiggle = curlOffset(basePos * 0.85, t * 0.85, phase) * (0.25 + 1.15 * life);
+            out.pos = basePos + wiggle;
+
+            float env = smoothstep(0.0, 0.07, headLife) * (1.0 - smoothstep(0.85, 1.0, headLife));
+            float taper = (1.0 - segT * 0.86) * env;
+            out.width = (0.0048 + 0.0028 * high) * taper;
+            out.laneV = (segT < 0.09) ? 0.625 : ((segT < 0.50) ? 0.375 : ((segT < 0.82) ? 0.125 : 0.875));
+            out.visible = (env > 0.02 && life > 0.001);
         }
-    } else if (mode == 1) {
-        // MODE 1: "RIBBONS" — Ring uncoils into 4 sweeping 3D harmonic wave curtains
-        uint ribbonId = tier / 2u; // 0..3
-        float rPhase = float(ribbonId) * 1.5707963;
-        float a = baseAngle + spin * (0.30 + 0.08 * float(ribbonId)) * ((ribbonId & 1u) == 0u ? 1.0 : -1.0);
-        float wave = sin(baseAngle * 3.0 + rPhase - t * (1.8 + 1.1 * mid));
-        float r = (1.52 + 0.48 * wave * (0.5 + bass) + 0.28 * spec) * scale;
-        float z = (cos(baseAngle * 2.0 + rPhase + t * 1.3) * (0.48 + 0.32 * mid) + (float(tier & 1u) - 0.5) * 0.09) * scale;
-        localPos = float3(cos(a) * r, sin(a) * r, z);
-        tangent = normalize(float3(-sin(a), cos(a), -sin(baseAngle * 2.0 + rPhase + t * 1.3) * 0.45));
-        radialDir = normalize(cross(tangent, float3(0.0, 0.0, 1.0)) + float3(0.001));
-        halfLen = (0.095 + 0.045 * spec) * scale;
-        halfWid = (0.015 + 0.012 * energy) * scale;
-        laneV = (ribbonId == 0u) ? 0.375 : ((ribbonId == 2u && spec > 0.85) ? 0.625 : 0.125);
-    } else if (mode == 2) {
-        // MODE 2: "SUPERNOVA" — Tilted Event Horizon accretion disc with relativistic orbital shear
-        float shear = spin * (0.55 - 0.32 * fTier);
-        float a = baseAngle + shear;
-        float r = (1.18 + fTier * (0.85 + 0.55 * bass) + 0.32 * spec) * scale;
-        float twist = sin(a * 4.0 - t * 2.5) * 0.14 * (0.4 + high);
-        float3 p = float3(cos(a) * r, twist * scale, sin(a) * r);
-        // Tilt accretion disc dramatically so user sees the glowing event horizon face-on at an angle
-        p = rotX(p, 1.12 + 0.18 * sin(t * 0.35));
-        p = rotZ(p, 0.22 * cos(t * 0.28));
-        localPos = p;
-        tangent = normalize(rotZ(rotX(float3(-sin(a), 0.0, cos(a)), 1.12 + 0.18 * sin(t * 0.35)), 0.22 * cos(t * 0.28)));
-        radialDir = normalize(cross(tangent, float3(0.0, 1.0, 0.0)) + float3(0.001));
-        halfLen = (0.085 + 0.09 * spec) * scale;
-        halfWid = (0.012 + 0.010 * tierFade) * scale;
-        isDiamond = (tier >= 5u);
-        laneV = (tier <= 1u) ? 0.625 : ((tier <= 4u) ? 0.375 : 0.125);
+    } else if (chapter == 1) {
+        // CHAPTER 1: "DOTS" — Ribbons form ultra-fine shimmering orbital wisps embedded in the stardust ring!
+        if (strand < 160u) {
+            float a = u1 * 6.2831853 + spin * (0.35 + 0.25 * speed) * ((strand & 1u) == 0u ? 1.0 : -1.0);
+            float trailAngle = a - segT * (0.18 + 0.12 * mid) * ((strand & 1u) == 0u ? 1.0 : -1.0);
+            float ringJitter = (u2 - 0.5) * (0.26 + 0.14 * bass);
+            float r = (1.38 + ringJitter + 0.10 * sin(trailAngle * 5.0 - t * 2.2) * (0.4 + mid) + 0.12 * beat) * scale;
+            float z = (u3 - 0.5) * 0.18 * scale + sin(trailAngle * 3.0 + phase + t) * 0.06 * scale;
+            out.pos = coreCenter + float3(cos(trailAngle) * r, sin(trailAngle) * r, z);
+            float taper = (1.0 - segT * 0.88);
+            out.width = (0.0032 + 0.0020 * beat) * scale * taper;
+            out.laneV = (segT < 0.12) ? 0.625 : ((segT < 0.55) ? 0.375 : 0.125);
+        } else {
+            // 60 delicate distant orbital arcs high in the dark sky
+            float a = u1 * 6.2831853 + t * (0.08 + 0.06 * mid) * ((strand & 1u) == 0u ? 1.0 : -1.0);
+            float ta = a - segT * 0.12;
+            float r = 4.2 + u2 * 5.5;
+            float y = 2.8 + u3 * 4.5 + sin(ta * 2.0 + phase) * 0.35;
+            out.pos = float3(sin(ta) * r, y, -cos(ta) * r);
+            out.width = 0.0028 * (1.0 - segT * 0.9);
+            out.laneV = (segT < 0.15) ? 0.375 : 0.875;
+        }
+    } else if (chapter == 2) {
+        // CHAPTER 2: "FIREWORKS" — 5 staggered 3D gravity-drooping trailing firework blooms!
+        uint burstId = strand % 5u;
+        float burstOffset = float(burstId) * 0.20;
+        float cycleRate = 0.22 + 0.10 * energy;
+        float cycle = fract(t * cycleRate + burstOffset);
+
+        float3 origin = fireworkOrigin(burstId, coreCenter, scale);
+        // Spherical shell direction for this spark
+        float theta = u1 * 6.2831853 + floor(t * cycleRate + burstOffset) * 2.39996;
+        float phi = acos(clamp(u2 * 2.0 - 1.0, -0.999, 0.999));
+        float sp = sin(phi);
+        float3 dir = float3(sp * cos(theta), cos(phi), sp * sin(theta));
+
+        // 0.00..0.18 = rising launch comet; 0.18..1.00 = spherical bloom with drag + graceful gravity droop
+        if (cycle < 0.18) {
+            // Only 2 threads per burst act as the tight launch rocket; others stay hidden until pop!
+            if ((strand / 5u) < 2u) {
+                float p = cycle / 0.18;
+                float pTrail = max(0.0, p - segT * 0.22);
+                float3 launchStart = float3(origin.x, 0.08, origin.z);
+                out.pos = mix(launchStart, origin, pow(pTrail, 0.78));
+                out.width = 0.0055 * (1.0 - segT * 0.85);
+                out.laneV = (segT < 0.18) ? 0.625 : 0.375;
+            } else {
+                out.pos = origin;
+                out.width = 0.0;
+                out.laneV = 0.875;
+                out.visible = false;
+            }
+        } else {
+            float age = (cycle - 0.18) / 0.82; // 0..1 bloom lifetime
+            float segAge = max(0.0, age - segT * 0.16);
+            float shellSpeed = (1.65 + 1.35 * u3) * (0.85 + 0.45 * bass + 0.30 * beat);
+            // Exponential air drag (fast crisp pop -> decelerating graceful bloom) + gravity droop!
+            float distOut = shellSpeed * (1.0 - exp(-segAge * 3.2));
+            float droop = -1.25 * segAge * segAge;
+            // Subtle spiral curl on outer tips for painterly Mochie elegance
+            float3 curl = curlOffset(dir * 2.0, t, phase) * (0.28 * segAge);
+
+            out.pos = origin + dir * distOut + float3(0.0, droop, 0.0) + curl;
+            float fade = smoothstep(0.0, 0.04, age) * (1.0 - smoothstep(0.68, 1.0, age));
+            float taper = (1.0 - segT * 0.88) * fade;
+            out.width = (0.0052 + 0.0028 * beat) * taper;
+            out.laneV = (segT < 0.10 || age < 0.18) ? 0.625 : ((segT < 0.52) ? 0.375 : ((segT < 0.82) ? 0.125 : 0.875));
+            out.visible = (fade > 0.02);
+        }
     } else {
-        // MODE 3: "MANDALA" — 3D Sacred-Geometry Cathedral Astrolabe with harmonic petals
-        float a = baseAngle + spin * 0.18 * ((tier & 1u) == 0u ? 1.0 : -1.0);
-        float petalFreq = 4.0 + 2.0 * floor(0.5 + 0.5 * sin(t * 0.18));
-        float petal = abs(cos(a * petalFreq + t * 0.65));
-        float r = (1.28 + petal * (0.62 + 0.45 * bass + 0.32 * beat) + fTier * 0.42 * spec) * scale;
-        float z = sin(a * petalFreq * 2.0 - t * 1.1) * (0.28 + 0.20 * mid) * scale;
-        float3 p = float3(cos(a) * r, sin(a) * r, z);
-        p = rotY(p, sin(t * 0.28) * 0.25);
-        localPos = p;
-        tangent = float3(-sin(a), cos(a), 0.0);
-        radialDir = float3(cos(a), sin(a), 0.0);
-        halfLen = (0.068 + 0.045 * petal) * scale;
-        halfWid = (0.012 + 0.010 * spec) * scale;
-        isDiamond = (tier == 0u || tier == 7u);
-        laneV = (petal > 0.82 && beat > 0.35) ? 0.625 : ((tier & 1u) == 0u ? 0.375 : 0.125);
+        // CHAPTER 3: "VORTEX" — Monochrome black-eye spiral vortex unfolding into 360° perspective rays on drops!
+        float unfold = clamp(0.18 + 0.68 * bass + 0.42 * beat + 0.30 * energy, 0.18, 1.25);
+        float a0 = u1 * 6.2831853 + spin * (0.55 + 0.45 * speed);
+        float spiralDepth = u2; // 0 = inner eye rim, 1 = outer swirling shroud
+
+        // As `segT` moves back along the trail, unwind angularly & pull slightly deeper into the vortex
+        float segAngle = a0 - segT * (0.75 + 0.55 * (1.0 - spiralDepth));
+        float eyeR = (0.62 + 0.12 * beat) * scale;
+        float outerR = (1.85 + unfold * 3.65) * scale;
+        float r = mix(eyeR, outerR, pow(spiralDepth, 0.88)) * (1.0 - segT * 0.08);
+
+        // Perspective tunnel depth: surges smoothly forward past the viewer on drops (comfort cylinder keeps face clear!)
+        float zTunnel = mix(-2.2, 4.2 * unfold, pow(spiralDepth, 1.35)) - segT * (0.45 + 0.65 * unfold);
+        float3 local = float3(cos(segAngle) * r, sin(segAngle) * r, zTunnel);
+        local = rotX(local, sin(t * 0.25) * 0.12);
+        local = rotZ(local, cos(t * 0.18) * 0.08);
+        // Add subtle organic curl near the inner core like Mochie's "The Edge" singularity!
+        local += curlOffset(local * 0.7, t, phase) * (0.20 * (1.0 - spiralDepth) + 0.08 * high);
+
+        out.pos = coreCenter + local;
+        float taper = (1.0 - segT * 0.86);
+        out.width = (0.0038 + 0.0028 * (1.0 - spiralDepth) + 0.0020 * beat) * taper;
+        out.laneV = (segT < 0.09 || spiralDepth < 0.14) ? 0.625 : ((segT < 0.55) ? 0.375 : ((segT < 0.84) ? 0.125 : 0.875));
     }
 
-    GeomQuad q;
-    q.center = coreCenter + localPos;
-    q.halfAxisA = tangent * halfLen;
-    q.halfAxisB = radialDir * halfWid;
-    q.laneV = laneV;
-    q.isDiamond = isDiamond;
-    return q;
+    return out;
 }
 
-// Evaluates Layer 2: 3 Counter-Rotating 3D Gyroscopic Gimbal Arcs
-static inline GeomQuad evalGyroRings(
-    int mode,
-    uint localIdx,
-    float t,
-    float spin,
-    float bass,
-    float mid,
-    float high,
-    float beat,
-    float3 coreCenter,
-    float scale
-) {
-    uint ringId = localIdx / 180u;  // 0, 1, 2
-    uint seg = localIdx % 180u;     // 0..179
-    float uSeg = float(seg) / 180.0;
-    float a = uSeg * 6.2831853;
+// MARK: - Pool B: Crisp Camera-Facing Micro-Dot Evaluators (2,880 pinpoints)
 
-    // Deliberate architectural breaks (3 segmented arcs per gyro ring, not plain solid circles)
-    float arcMask = sin(a * (3.0 + float(ringId)) + spin * (0.4 + 0.2 * float(ringId)));
-    float segScale = smoothstep(-0.35, 0.15, arcMask);
+struct DotSample {
+    float3 pos;
+    float size;
+    float laneV;
+    bool visible;
+};
 
-    float baseR = (1.68 + float(ringId) * 0.36 + bass * 0.16 + beat * 0.10) * scale;
-    float wave = sin(a * 6.0 - t * (2.0 + float(ringId))) * (0.03 + 0.05 * high) * scale;
-    float r = baseR + wave;
-
-    float3 p = float3(cos(a) * r, sin(a) * r, 0.0);
-    float3 tang = float3(-sin(a), cos(a), 0.0);
-    float3 rad = float3(cos(a), sin(a), 0.0);
-
-    // Distinct 3D gimbal precession per gyro ring (locks tighter in Mandala, wider in Supernova)
-    float tiltGain = (mode == 2) ? 1.35 : ((mode == 3) ? 0.95 : 1.0);
-    float ax = (0.38 + 0.42 * float(ringId) + sin(t * 0.32 + float(ringId) * 2.1) * (0.32 + 0.22 * mid)) * tiltGain;
-    float ay = (spin * (0.36 - 0.14 * float(ringId)) * ((ringId == 1u) ? -1.0 : 1.0));
-    float az = (t * (0.18 + 0.10 * float(ringId)) * ((ringId == 2u) ? -1.0 : 1.0));
-
-    p = rotZ(rotY(rotX(p, ax), ay), az);
-    tang = rotZ(rotY(rotX(tang, ax), ay), az);
-    rad = rotZ(rotY(rotX(rad, ax), ay), az);
-
-    GeomQuad q;
-    q.center = coreCenter + p;
-    q.halfAxisA = tang * (0.042 * scale * segScale);
-    q.halfAxisB = rad * ((0.008 + 0.006 * beat) * scale * segScale);
-    q.laneV = (ringId == 0u) ? 0.625 : ((ringId == 1u) ? 0.375 : 0.125);
-    q.isDiamond = false;
-    return q;
-}
-
-// Evaluates Layer 3: 3 Live Expanding 3D Beat Shockwave Rings
-static inline GeomQuad evalShockRings(
-    uint localIdx,
-    float t,
-    float3 shockRadii,
-    float3 shockAlphas,
-    float3 coreCenter,
-    float scale
-) {
-    uint waveId = localIdx / 160u; // 0, 1, 2
-    uint seg = localIdx % 160u;
-    float normR = (waveId == 0u) ? shockRadii.x : ((waveId == 1u) ? shockRadii.y : shockRadii.z);
-    float alpha = (waveId == 0u) ? shockAlphas.x : ((waveId == 1u) ? shockAlphas.y : shockAlphas.z);
-
-    float a = (float(seg) / 160.0) * 6.2831853 + t * 0.25 * (waveId == 1u ? -1.0 : 1.0);
-    // Wave 0 & 2 expand radially out from the centerpiece ring; Wave 1 sweeps horizontally across the room!
-    float3 p;
-    float3 tang;
-    float3 rad;
-    if (waveId == 1u) {
-        float floorR = (0.9 + normR * 8.8);
-        p = float3(sin(a) * floorR, 0.06 + alpha * 0.18, -cos(a) * floorR);
-        tang = float3(cos(a), 0.0, sin(a));
-        rad = float3(0.0, 1.0, 0.0);
-    } else {
-        float ringR = (1.25 + normR * 3.85) * scale;
-        float zPush = normR * 1.15 * scale;
-        p = coreCenter + float3(cos(a) * ringR, sin(a) * ringR, zPush);
-        tang = float3(-sin(a), cos(a), 0.0);
-        rad = float3(cos(a), sin(a), 0.0);
-    }
-
-    float vis = smoothstep(0.04, 0.22, alpha);
-    float segLen = (waveId == 1u ? (0.045 + normR * 0.16) : (0.032 + normR * 0.095) * scale) * vis;
-    float segWid = (0.008 + 0.014 * alpha) * vis;
-
-    GeomQuad q;
-    q.center = p;
-    q.halfAxisA = tang * segLen;
-    q.halfAxisB = rad * segWid;
-    q.laneV = (alpha > 0.55) ? 0.625 : 0.375;
-    q.isDiamond = false;
-    return q;
-}
-
-// Evaluates Layer 4: Tack-Sharp 24 Concentric × 90-Segment 360° Polar Architectural Floor Grid
-static inline GeomQuad evalFloorGrid(
-    uint localIdx,
-    float t,
-    float bass,
-    float mid,
-    float high,
-    float beat,
-    float3 shockRadii,
-    float3 shockAlphas
-) {
-    uint ring = localIdx / 90u;  // 0..23 concentric rings
-    uint spoke = localIdx % 90u; // 0..89 angular cells
-    float fRing = float(ring) / 23.0;
-    float normR = 0.05 + fRing * 1.05;
-    float r = 0.75 + pow(fRing, 1.12) * 10.5;
-
-    // Very subtle architectural drift so grid reads solid & grounded against pure 0,0,0 black
-    float ringDrift = t * (0.022 + 0.015 * mid) * ((ring & 1u) == 0u ? 1.0 : -1.0);
-    float a = (float(spoke) / 90.0) * 6.2831853 + ringDrift;
-
-    // Coherent travelling radial bass ripple + sharp beat shockwave ridge
-    float radialWave = sin(r * 1.15 - t * (2.6 + 1.8 * bass));
-    float angularHarmonic = cos(a * 6.0 + r * 0.35 - t * 0.9);
-    float shockCrest = sampleShockCrest(normR, shockRadii, shockAlphas, 13.0);
-
-    float waveLift = max(0.0, (radialWave * 0.075 + angularHarmonic * 0.030) * (0.35 + 0.85 * bass))
-                   + shockCrest * (0.28 + 0.22 * beat);
-    float y = 0.015 + waveLift;
-
-    float3 pos = float3(sin(a) * r, y, -cos(a) * r);
-    float3 tang = float3(cos(a), 0.0, sin(a));
-    float3 rad = float3(sin(a), 0.0, -cos(a));
-
-    // Crisp architectural polar grid: every 5th node is a precision radial spoke tick;
-    // all others form razor-sharp concentric segmented ring rails (0 blurry wide diamonds!)
-    bool isRadialTick = (spoke % 5u == 0u);
-    float arcStep = (6.2831853 * r) / 90.0;
-    float railHalfLen = arcStep * 0.42;
-    float tickHalfLen = (0.065 + fRing * 0.14) * (1.0 + 0.45 * shockCrest);
-    // Razor-thin uniform architectural line thickness (4.5 mm near -> 9.5 mm far) stays tack-sharp at grazing angles
-    float lineHalfWid = (0.0045 + fRing * 0.0050) * (1.0 + 0.55 * shockCrest);
-
-    // Color discipline: clean dark metallic obsidian at rest -> deep jewel on bass -> hot accent/ice-white on beat crests
-    float laneV = 0.875; // crisp dark obsidian-slate
-    if (shockCrest > 0.50) {
-        laneV = 0.625; // razor-hot ice-silver shockwave ridge
-    } else if (shockCrest > 0.18 || (radialWave > 0.65 && bass > 0.42)) {
-        laneV = 0.375; // hero accent filament
-    } else if (radialWave > 0.18 || (isRadialTick && high > 0.35)) {
-        laneV = 0.125; // deep atmospheric jewel
-    }
-
-    GeomQuad q;
-    q.center = pos;
-    if (isRadialTick) {
-        q.halfAxisA = rad * tickHalfLen;
-        q.halfAxisB = tang * lineHalfWid;
-    } else {
-        q.halfAxisA = tang * railHalfLen;
-        q.halfAxisB = rad * lineHalfWid;
-    }
-    q.laneV = laneV;
-    q.isDiamond = false;
-    return q;
-}
-
-// Evaluates Layer 5: 12 Coherent 360° Architectural Energy Streams & Overhead Cathedral Arches
-static inline GeomQuad evalStreams(
-    int mode,
-    uint localIdx,
+static inline DotSample evalDotPoint(
+    int chapter,
+    uint dotIdx,
     ParticleSeed s,
     float t,
     float spin,
@@ -420,97 +321,156 @@ static inline GeomQuad evalStreams(
     float mid,
     float high,
     float beat,
-    float ringRadius
+    float energy,
+    float3 coreCenter,
+    float scale,
+    float3 shockRadii,
+    float3 shockAlphas
 ) {
-    uint streamId = localIdx % 12u; // 12 coherent architectural streams around the 360° space
-    uint slot = localIdx / 12u;     // 0..186 ordered nodes along each stream
-    float u = float(slot) / 187.0;  // coherent progression along the stream!
-    float fStream = float(streamId);
-    float streamAngle = (fStream / 12.0) * 6.2831853;
-    float dirSign = ((streamId & 1u) == 0u) ? 1.0 : -1.0;
+    float u1 = s.a.x;
+    float u2 = s.a.y;
+    float u3 = s.a.z;
+    float phase = s.b.z;
 
-    float3 pos;
-    float3 tang;
-    float halfLen;
-    float halfWid;
-    float laneV = 0.125;
+    DotSample out;
+    out.visible = true;
 
-    if (mode == 0) {
-        // MODE 0 ("THE EDGE"): 6 high overhead cathedral arches + 6 sweeping 360° horizon energy tracks
-        if (streamId < 6u) {
-            // Overhead sweeping vault arches crossing high above the listener (vertically overhead is welcome!)
-            float archAz = (fStream / 6.0) * 6.2831853 + spin * 0.06;
-            float archProg = fract(u + t * (0.045 + 0.045 * bass) * dirSign);
-            float archPhi = (archProg - 0.5) * 2.55; // spans horizon -> zenith -> opposite horizon
-            float archR = 5.4 + 1.2 * sin(archProg * 6.2831853 + t * 0.5) + 0.45 * bass;
-            float sp = sin(archPhi), cp = cos(archPhi);
-            pos = float3(sin(archAz) * sp * archR, 0.9 + cp * archR * 0.82, -cos(archAz) * sp * archR);
-            tang = normalize(float3(sin(archAz) * cp, -sp * 0.82, -cos(archAz) * cp) * dirSign);
-            halfLen = 0.13 + 0.09 * mid + 0.06 * beat;
-            halfWid = 0.011 + 0.006 * high;
-            laneV = (abs(sin(archProg * 12.566 - t * 2.4)) > 0.88) ? 0.375 : 0.875;
+    if (chapter == 1) {
+        // CHAPTER 1: "DOTS" — Ref Image 5 (concentric rippling ocean floor) + Ref Image 4 (shimmering stardust ring)!
+        if (dotIdx < 1920u) {
+            // 32 concentric undulating ocean wave rings of crisp pinpoint dots stretching to horizon
+            uint ring = dotIdx / 60u; // 0..31
+            uint slot = dotIdx % 60u;
+            float fRing = float(ring) / 31.0;
+            // Subtle organic radial & angular jitter so it reads as living stardust waves, NOT rigid CAD grid
+            float r = 0.65 + pow(fRing, 1.18) * 12.8 + (u2 - 0.5) * (0.14 + fRing * 0.32);
+            float a = (float(slot) / 60.0) * 6.2831853 + (u1 - 0.5) * 0.09 + t * (0.025 + 0.015 * mid) * ((ring & 1u) == 0u ? 1.0 : -1.0);
+
+            float normR = r / 12.0;
+            float oceanWave = sin(r * 1.35 - t * (2.2 + 1.6 * bass) + cos(a * 3.0) * 0.45);
+            float shockCrest = sampleShockCrest(normR, shockRadii, shockAlphas, 11.0);
+            float y = 0.02 + max(0.0, oceanWave * (0.065 + 0.085 * bass)) + shockCrest * (0.20 + 0.16 * beat);
+
+            out.pos = float3(sin(a) * r, y, -cos(a) * r);
+            float shimmer = 0.72 + 0.28 * sin(t * 3.5 + phase);
+            out.size = (0.0042 + fRing * 0.0048) * shimmer * (1.0 + 0.65 * shockCrest);
+            if (shockCrest > 0.48 || (oceanWave > 0.85 && bass > 0.45)) {
+                out.laneV = 0.625; // crisp white wave crest sparkle
+            } else if (oceanWave > 0.15) {
+                out.laneV = 0.375; // luminous mono ripple
+            } else {
+                out.laneV = (u3 > 0.55) ? 0.125 : 0.875; // deep twilight trough
+            }
+        } else if (dotIdx < 2680u) {
+            // 760 dense shimmering micro-sparks forming the hollow glowing Stardust Ring (Ref Image 4!)
+            float a = u1 * 6.2831853 + spin * (0.28 + 0.35 * (u3 - 0.5));
+            // Gaussian-like ring thickness around pure 0,0,0 hollow black interior
+            float spread = (u2 + s.b.w - 1.0) * (0.24 + 0.14 * bass + 0.10 * beat);
+            float ripple = sin(a * 6.0 - t * 2.4) * (0.05 + 0.09 * mid) + cos(a * 11.0 + t * 3.5) * 0.04 * high;
+            float r = (1.38 + spread + ripple + 0.14 * beat) * scale;
+            float z = (u3 - 0.5) * 0.22 * scale;
+            out.pos = coreCenter + float3(cos(a) * r, sin(a) * r, z);
+            float twinkle = 0.65 + 0.35 * sin(t * 5.2 + phase);
+            out.size = (0.0042 + 0.0045 * (1.0 - abs(spread) * 2.5)) * scale * twinkle;
+            out.laneV = (abs(spread) < 0.06 || twinkle > 0.92) ? 0.625 : ((abs(spread) < 0.15) ? 0.375 : 0.125);
         } else {
-            // Disciplined 360° horizontal orbital horizon tracks well outside personal space (r = 5.2..8.5m)
-            uint bandIdx = streamId - 6u;
-            float band = float(bandIdx);
-            float a = u * 6.2831853 + t * (0.14 + 0.16 * bass) * dirSign + band * 0.52;
-            float r = 5.2 + band * 0.62 + sin(a * 3.0 - t * 1.1) * (0.35 + 0.30 * mid);
-            float y = 0.75 + band * 0.48 + cos(a * 4.0 + t * 0.85) * (0.22 + 0.25 * bass);
-            pos = float3(sin(a) * r, y, -cos(a) * r);
-            tang = normalize(float3(cos(a), -sin(a * 4.0 + t * 0.85) * 0.12, sin(a)) * dirSign);
-            halfLen = 0.14 + 0.10 * bass;
-            halfWid = 0.010 + 0.006 * beat;
-            laneV = (bandIdx == 0u || bandIdx == 3u) ? 0.375 : 0.125;
+            // 200 ultra-sparse quiet pinpoint stars floating high in pure black sky
+            float a = u1 * 6.2831853 + t * 0.012;
+            float elev = 0.25 + u2 * 1.25;
+            float r = 7.0 + u3 * 8.0;
+            float ce = cos(elev);
+            out.pos = float3(ce * sin(a) * r, 1.8 + sin(elev) * r, -ce * cos(a) * r);
+            out.size = 0.0065 * (0.65 + 0.35 * sin(t * 2.0 + phase));
+            out.laneV = (u3 > 0.78) ? 0.375 : 0.875;
         }
-    } else if (mode == 1) {
-        // MODE 1 ("RIBBONS"): 12 coherent 360° sweeping silk aurora curtains
-        float a = u * 6.2831853 + t * (0.20 + 0.22 * bass) * dirSign + streamAngle;
-        float r = 3.8 + 1.8 * sin(a * 2.0 + streamAngle + t * 0.45) + 0.55 * bass;
-        float y = 1.65 + sin(a * 3.0 + streamAngle - t * 0.75) * (1.25 + 0.45 * mid)
-                + cos(streamAngle * 2.0 + t * 0.35) * 0.55;
-        pos = float3(sin(a) * r, max(0.35, y), -cos(a) * r);
-        tang = normalize(float3(cos(a) * r, cos(a * 3.0 + streamAngle - t * 0.75) * 1.8, sin(a) * r) * dirSign);
-        halfLen = 0.16 + 0.11 * mid + 0.06 * beat;
-        halfWid = 0.014 + 0.008 * bass;
-        laneV = (streamId % 3u == 0u) ? 0.375 : ((streamId % 3u == 1u) ? 0.125 : 0.875);
-    } else if (mode == 2) {
-        // MODE 2 ("SUPERNOVA"): Relativistic peripheral warp rails rushing cleanly outside comfort cylinder
-        float zProg = fract(u + t * (0.16 + 0.24 * bass + 0.12 * beat));
-        float a = streamAngle + zProg * 1.15 * dirSign + spin * 0.14;
-        float r = 2.6 + (1.0 - zProg * 0.25) * (2.2 + 1.6 * sin(streamAngle * 2.0)) + 0.45 * beat;
-        float z = mix(-ringRadius - 7.5, 4.8, zProg);
-        pos = float3(cos(a) * r, 1.55 + sin(a) * r * 0.75, z);
-        tang = normalize(float3(-sin(a) * 0.25, cos(a) * 0.20, 1.0));
-        halfLen = 0.20 + 0.28 * bass + 0.16 * beat;
-        halfWid = 0.009 + 0.006 * high;
-        laneV = (zProg > 0.72 || beat > 0.55) ? 0.625 : ((streamId & 1u) == 0u ? 0.375 : 0.125);
+    } else if (chapter == 0) {
+        // CHAPTER 0: "LINES" — Bright white head caps + quiet horizon dust & distant black-void stars
+        if (dotIdx < 1600u) {
+            // Quiet dark pinpoint floor plane grounding the rising tendrils
+            float r = 0.8 + pow(u2, 0.75) * 12.2;
+            float a = u1 * 6.2831853 + t * 0.015;
+            float wave = sin(r * 1.1 - t * 1.8) * 0.04 * bass;
+            out.pos = float3(sin(a) * r, 0.015 + max(0.0, wave), -cos(a) * r);
+            out.size = (0.0034 + u3 * 0.0032);
+            out.laneV = (u3 > 0.82) ? 0.375 : 0.875;
+        } else {
+            // Sparse faint sparks drifting upward among the tendrils
+            float a = u1 * 6.2831853;
+            float r = 3.2 + u2 * 8.5;
+            float y = fract(u3 + t * (0.06 + 0.05 * high)) * 7.2 + 0.15;
+            out.pos = float3(sin(a) * r, y, -cos(a) * r);
+            float twinkle = 0.55 + 0.45 * sin(t * 4.5 + phase);
+            out.size = 0.0046 * twinkle;
+            out.laneV = (twinkle > 0.88) ? 0.625 : 0.125;
+        }
+    } else if (chapter == 2) {
+        // CHAPTER 2: "FIREWORKS" — Shimmering spherical glitter sparks + calm pinpoint horizon floor
+        if (dotIdx < 1480u) {
+            uint burstId = dotIdx % 5u;
+            float burstOffset = float(burstId) * 0.20;
+            float cycleRate = 0.22 + 0.10 * energy;
+            float cycle = fract(t * cycleRate + burstOffset);
+            if (cycle < 0.20) {
+                out.pos = fireworkOrigin(burstId, coreCenter, scale);
+                out.size = 0.0;
+                out.laneV = 0.875;
+                out.visible = false;
+            } else {
+                float age = (cycle - 0.20) / 0.80;
+                float3 origin = fireworkOrigin(burstId, coreCenter, scale);
+                float theta = u1 * 6.2831853 + floor(t * cycleRate + burstOffset) * 1.61803;
+                float phi = acos(clamp(u2 * 2.0 - 1.0, -0.999, 0.999));
+                float sp = sin(phi);
+                float3 dir = float3(sp * cos(theta), cos(phi), sp * sin(theta));
+                float r = (1.1 + 2.2 * u3) * (1.0 - exp(-age * 2.8)) * (0.85 + 0.40 * bass);
+                float droop = -1.35 * age * age;
+                out.pos = origin + dir * r + float3(0.0, droop, 0.0);
+                float fade = smoothstep(0.0, 0.06, age) * (1.0 - smoothstep(0.62, 1.0, age));
+                float glitter = 0.5 + 0.5 * sin(t * 14.0 + phase);
+                out.size = (0.0045 + 0.0035 * glitter) * fade;
+                out.laneV = (glitter > 0.72 || age < 0.25) ? 0.625 : ((age < 0.55) ? 0.375 : 0.125);
+                out.visible = (fade > 0.02);
+            }
+        } else {
+            // Quiet reflective pinpoint horizon floor beneath the fireworks
+            float r = 0.75 + pow(u2, 0.75) * 12.5;
+            float a = u1 * 6.2831853;
+            float shockCrest = sampleShockCrest(r / 11.5, shockRadii, shockAlphas, 10.0);
+            out.pos = float3(sin(a) * r, 0.015 + shockCrest * 0.12, -cos(a) * r);
+            out.size = (0.0036 + 0.0032 * shockCrest);
+            out.laneV = (shockCrest > 0.42) ? 0.375 : 0.875;
+        }
     } else {
-        // MODE 3 ("MANDALA"): 12 cathedral dome ribs converging at zenith above the listener
-        float ribAz = streamAngle + spin * 0.08 * dirSign;
-        float elev = 0.08 + u * 1.44; // horizon up to zenith
-        float r = 4.6 + 1.4 * sin(elev * 4.0 - t * 1.1) * (0.4 + bass) + 0.35 * beat;
-        float ce = cos(elev), se = sin(elev);
-        pos = float3(ce * sin(ribAz) * r, 0.35 + se * r * 0.92, -ce * cos(ribAz) * r);
-        tang = normalize(float3(-se * sin(ribAz), ce * 0.92, se * cos(ribAz)));
-        halfLen = 0.12 + 0.07 * mid;
-        halfWid = 0.011 + 0.007 * beat;
-        laneV = ((slot % 10u) == 0u) ? 0.625 : ((streamId & 1u) == 0u ? 0.375 : 0.125);
+        // CHAPTER 3: "VORTEX" — Event-horizon orbiting stardust + dark pinpoint floor
+        if (dotIdx < 1440u) {
+            float unfold = clamp(0.18 + 0.68 * bass + 0.42 * beat + 0.30 * energy, 0.18, 1.25);
+            float a = u1 * 6.2831853 + spin * (0.45 + 0.55 * (1.0 - u2));
+            float r = mix(0.68, 2.2 + 3.4 * unfold, pow(u2, 0.9)) * scale;
+            float z = mix(-2.0, 3.6 * unfold, pow(u2, 1.25)) + (u3 - 0.5) * 0.6;
+            out.pos = coreCenter + float3(cos(a) * r, sin(a) * r, z);
+            out.size = (0.0038 + 0.0035 * (1.0 - u2)) * (0.75 + 0.25 * sin(t * 6.0 + phase));
+            out.laneV = (u2 < 0.18) ? 0.625 : ((u2 < 0.58) ? 0.375 : 0.125);
+        } else {
+            float r = 0.75 + pow(u2, 0.78) * 12.5;
+            float a = u1 * 6.2831853 + t * 0.03;
+            float shockCrest = sampleShockCrest(r / 11.5, shockRadii, shockAlphas, 11.0);
+            out.pos = float3(sin(a) * r, 0.015 + shockCrest * 0.15, -cos(a) * r);
+            out.size = 0.0036 + 0.0035 * shockCrest;
+            out.laneV = (shockCrest > 0.45) ? 0.625 : 0.875;
+        }
     }
 
-    // Subtle coherent pulse wave travelling down each stream (NOT noisy random flicker)
-    float pulse = 0.72 + 0.28 * sin(u * 12.56637 - t * 2.8 + s.b.z * 0.15);
-    float3 side = normalize(cross(tang, float3(0.0, 1.0, 0.0)) + float3(0.001, 0.0, 0.001));
-
-    GeomQuad q;
-    q.center = pos;
-    q.halfAxisA = tang * (halfLen * pulse);
-    q.halfAxisB = side * (halfWid * pulse);
-    q.laneV = laneV;
-    q.isDiamond = true;
-    return q;
+    return out;
 }
 
-// MARK: - Kernel 2: Single-Pass Opaque 3D Architecture & Particle Compute (6,000 elements, 0 alpha-discard!)
+// MARK: - Kernel 2: Unified Single-Pass Compute (6,400 Pure Opaque Elements, Comfort Cylinder + Frustum Culling)
+
+static inline void emitDegenerate(device ParticleVertex* outVertices, uint baseV, float3 p) {
+    outVertices[baseV + 0u].position = p; outVertices[baseV + 0u].uv = float2(0.5, 0.875);
+    outVertices[baseV + 1u].position = p; outVertices[baseV + 1u].uv = float2(0.5, 0.875);
+    outVertices[baseV + 2u].position = p; outVertices[baseV + 2u].uv = float2(0.5, 0.875);
+    outVertices[baseV + 3u].position = p; outVertices[baseV + 3u].uv = float2(0.5, 0.875);
+}
 
 kernel void updateEdgeParticles(
     device const ParticleSeed* seeds [[buffer(0)]],
@@ -531,103 +491,146 @@ kernel void updateEdgeParticles(
     float spin = u.color1.w;
     float scale = u.color2.w;
 
-    int fromMode = int(u.modeData.x + 0.5);
-    int toMode = int(u.modeData.y + 0.5);
+    int fromChap = int(u.modeData.x + 0.5);
+    int toChap = int(u.modeData.y + 0.5);
     float eyeHeight = u.modeData.z;
-    float ringRadius = u.modeData.w;
     float3 coreCenter = u.coreCenter.xyz;
 
-    GeomQuad q;
-    if (gid < kRingEnd) {
-        q = evalMainRing(toMode, gid, t, spin, bass, mid, high, beat, energy, coreCenter, scale);
-        if (morphT < 0.999 && fromMode != toMode) {
-            GeomQuad prev = evalMainRing(fromMode, gid, t, spin, bass, mid, high, beat, energy, coreCenter, scale);
-            float sm = morphT * morphT * (3.0 - 2.0 * morphT);
-            q.center = mix(prev.center, q.center, sm);
-            q.halfAxisA = mix(prev.halfAxisA, q.halfAxisA, sm);
-            q.halfAxisB = mix(prev.halfAxisB, q.halfAxisB, sm);
-        }
-    } else if (gid < kGyroEnd) {
-        uint localIdx = gid - kRingEnd;
-        q = evalGyroRings(toMode, localIdx, t, spin, bass, mid, high, beat, coreCenter, scale);
-        if (morphT < 0.999 && fromMode != toMode) {
-            GeomQuad prev = evalGyroRings(fromMode, localIdx, t, spin, bass, mid, high, beat, coreCenter, scale);
-            float sm = morphT * morphT * (3.0 - 2.0 * morphT);
-            q.center = mix(prev.center, q.center, sm);
-            q.halfAxisA = mix(prev.halfAxisA, q.halfAxisA, sm);
-            q.halfAxisB = mix(prev.halfAxisB, q.halfAxisB, sm);
-        }
-    } else if (gid < kShockEnd) {
-        q = evalShockRings(gid - kGyroEnd, t, u.shockRadii.xyz, u.shockAlphas.xyz, coreCenter, scale);
-    } else if (gid < kFloorEnd) {
-        q = evalFloorGrid(gid - kShockEnd, t, bass, mid, high, beat, u.shockRadii.xyz, u.shockAlphas.xyz);
-    } else {
-        uint localIdx = gid - kFloorEnd;
-        ParticleSeed s = seeds[gid];
-        q = evalStreams(toMode, localIdx, s, t, spin, bass, mid, high, beat, ringRadius);
-        if (morphT < 0.999 && fromMode != toMode) {
-            GeomQuad prev = evalStreams(fromMode, localIdx, s, t, spin, bass, mid, high, beat, ringRadius);
-            float sm = morphT * morphT * (3.0 - 2.0 * morphT);
-            q.center = mix(prev.center, q.center, sm);
-            q.halfAxisA = mix(prev.halfAxisA, q.halfAxisA, sm);
-            q.halfAxisB = mix(prev.halfAxisB, q.halfAxisB, sm);
-        }
-    }
-
-    uint baseV = gid * 4u;
     float3 eyePos = (u.viewPos.w > 0.5) ? u.viewPos.xyz : float3(0.0, eyeHeight, 0.0);
-    float3 fromEye = q.center - eyePos;
-    float dist = max(length(fromEye), 0.05);
-    float3 dirFromEye = fromEye / dist;
+    uint baseV = gid * 4u;
 
-    // 1. HORIZONTAL HEAD COMFORT CYLINDER:
-    //    Keep a clean 1.50 m horizontal personal-space buffer around eye height (-0.55 m .. +0.65 m)
-    //    so zero particles ever fly through your head/face, while floor below & arches above remain intact!
-    float horizDist = length(fromEye.xz);
-    float dy = fromEye.y;
-    bool inHeadBand = (dy > -0.55 && dy < 0.65);
-    if (inHeadBand && horizDist < 1.50) {
-        outVertices[baseV + 0u].position = q.center; outVertices[baseV + 0u].uv = float2(0.5, q.laneV);
-        outVertices[baseV + 1u].position = q.center; outVertices[baseV + 1u].uv = float2(0.5, q.laneV);
-        outVertices[baseV + 2u].position = q.center; outVertices[baseV + 2u].uv = float2(0.5, q.laneV);
-        outVertices[baseV + 3u].position = q.center; outVertices[baseV + 3u].uv = float2(0.5, q.laneV);
-        return;
-    }
-    float comfortFade = inHeadBand ? smoothstep(1.50, 2.05, horizDist) : 1.0;
+    if (gid < kRibbonEnd) {
+        // POOL A: Continuous 16-segment curved 3D ribbon trail
+        uint strand = gid / kRibbonSegs;
+        uint seg = gid % kRibbonSegs;
+        float t0 = float(seg) / float(kRibbonSegs);
+        float t1 = float(seg + 1u) / float(kRibbonSegs);
 
-    // 2. LIVE ARKIT GPU VIEW-FRUSTUM CULLING:
-    //    Collapse elements behind the user's ~154° cone into zero-area degenerate triangles (0 fragment cost!).
-    if (u.viewPos.w > 0.5 && dist > 0.65 && dot(dirFromEye, u.viewForward.xyz) < u.viewForward.w) {
-        outVertices[baseV + 0u].position = q.center; outVertices[baseV + 0u].uv = float2(0.5, q.laneV);
-        outVertices[baseV + 1u].position = q.center; outVertices[baseV + 1u].uv = float2(0.5, q.laneV);
-        outVertices[baseV + 2u].position = q.center; outVertices[baseV + 2u].uv = float2(0.5, q.laneV);
-        outVertices[baseV + 3u].position = q.center; outVertices[baseV + 3u].uv = float2(0.5, q.laneV);
-        return;
-    }
+        ParticleSeed s = seeds[strand]; // Every segment of a strand shares its strand's seed!
+        RibbonSample r0 = evalRibbonPoint(toChap, strand, t0, s, t, spin, bass, mid, high, beat, energy, coreCenter, scale);
+        RibbonSample r1 = evalRibbonPoint(toChap, strand, t1, s, t, spin, bass, mid, high, beat, energy, coreCenter, scale);
 
-    float3 aVec = q.halfAxisA * comfortFade;
-    float3 bVec = q.halfAxisB * comfortFade;
-    float vCoord = q.laneV;
+        if (morphT < 0.999 && fromChap != toChap) {
+            RibbonSample p0 = evalRibbonPoint(fromChap, strand, t0, s, t, spin, bass, mid, high, beat, energy, coreCenter, scale);
+            RibbonSample p1 = evalRibbonPoint(fromChap, strand, t1, s, t, spin, bass, mid, high, beat, energy, coreCenter, scale);
+            float sm = morphT * morphT * (3.0 - 2.0 * morphT);
+            r0.pos = mix(p0.pos, r0.pos, sm);
+            r1.pos = mix(p1.pos, r1.pos, sm);
+            r0.width = mix(p0.visible ? p0.width : 0.0, r0.visible ? r0.width : 0.0, sm);
+            r1.width = mix(p1.visible ? p1.width : 0.0, r1.visible ? r1.width : 0.0, sm);
+            r0.visible = (r0.width > 0.0004 || r1.width > 0.0004);
+            r1.visible = r0.visible;
+        }
 
-    if (q.isDiamond) {
-        // Sharp crystalline diamond / light-blade silhouette (ZERO empty corners -> 100% opaque Early-Z HSR!)
-        outVertices[baseV + 0u].position = q.center - aVec;
-        outVertices[baseV + 0u].uv = float2(0.05, vCoord);
-        outVertices[baseV + 1u].position = q.center - bVec;
-        outVertices[baseV + 1u].uv = float2(0.50, vCoord);
-        outVertices[baseV + 2u].position = q.center + aVec;
-        outVertices[baseV + 2u].uv = float2(0.95, vCoord);
-        outVertices[baseV + 3u].position = q.center + bVec;
-        outVertices[baseV + 3u].uv = float2(0.50, vCoord);
-    } else {
-        // Sculpted oriented rectangular bar / ribbon segment (beveled glow across width, 100% opaque HSR!)
-        outVertices[baseV + 0u].position = q.center - aVec - bVec;
+        float3 midPos = (r0.pos + r1.pos) * 0.5;
+        if (!r0.visible || !r1.visible || (r0.width < 0.0003 && r1.width < 0.0003)) {
+            emitDegenerate(outVertices, baseV, midPos);
+            return;
+        }
+
+        float3 fromEye = midPos - eyePos;
+        float dist = max(length(fromEye), 0.05);
+        float3 dirFromEye = fromEye / dist;
+
+        // Horizontal head comfort cylinder (clear 1.50 m horizontally around head height; floor & zenith intact!)
+        float horizDist = length(fromEye.xz);
+        float dy = fromEye.y;
+        bool inHeadBand = (dy > -0.55 && dy < 0.65);
+        if (inHeadBand && horizDist < 1.50) {
+            emitDegenerate(outVertices, baseV, midPos);
+            return;
+        }
+        float comfortFade = inHeadBand ? smoothstep(1.50, 2.05, horizDist) : 1.0;
+
+        // Live ARKit GPU view-frustum culling (~154° view cone)
+        if (u.viewPos.w > 0.5 && dist > 0.65 && dot(dirFromEye, u.viewForward.xyz) < u.viewForward.w) {
+            emitDegenerate(outVertices, baseV, midPos);
+            return;
+        }
+
+        // Camera-facing ribbon cross-section (hair-thin lines never disappear edge-on!)
+        float3 segVec = r1.pos - r0.pos;
+        float segLen = length(segVec);
+        if (segLen < 0.0005 || segLen > 2.2) {
+            emitDegenerate(outVertices, baseV, midPos);
+            return;
+        }
+        float3 side = cross(segVec / segLen, dirFromEye);
+        float sideLen = length(side);
+        side = (sideLen > 0.0001) ? (side / sideLen) : float3(1.0, 0.0, 0.0);
+
+        // Gentle perspective floor so distant ribbons stay razor-crisp (~1.5 px) without sub-pixel sparkle
+        float distBoost = clamp(dist * 0.22, 0.75, 2.2);
+        float3 w0 = side * (r0.width * distBoost * comfortFade);
+        float3 w1 = side * (r1.width * distBoost * comfortFade);
+        float vCoord = r0.laneV;
+
+        outVertices[baseV + 0u].position = r0.pos - w0;
         outVertices[baseV + 0u].uv = float2(0.06, vCoord);
-        outVertices[baseV + 1u].position = q.center + aVec - bVec;
+        outVertices[baseV + 1u].position = r1.pos - w1;
         outVertices[baseV + 1u].uv = float2(0.06, vCoord);
-        outVertices[baseV + 2u].position = q.center + aVec + bVec;
+        outVertices[baseV + 2u].position = r1.pos + w1;
         outVertices[baseV + 2u].uv = float2(0.94, vCoord);
-        outVertices[baseV + 3u].position = q.center - aVec + bVec;
+        outVertices[baseV + 3u].position = r0.pos + w0;
         outVertices[baseV + 3u].uv = float2(0.94, vCoord);
+    } else {
+        // POOL B: Razor-crisp camera-facing micro-dot / spark diamond
+        uint dotIdx = gid - kRibbonEnd;
+        ParticleSeed s = seeds[gid];
+        DotSample d = evalDotPoint(toChap, dotIdx, s, t, spin, bass, mid, high, beat, energy, coreCenter, scale, u.shockRadii.xyz, u.shockAlphas.xyz);
+
+        if (morphT < 0.999 && fromChap != toChap) {
+            DotSample prev = evalDotPoint(fromChap, dotIdx, s, t, spin, bass, mid, high, beat, energy, coreCenter, scale, u.shockRadii.xyz, u.shockAlphas.xyz);
+            float sm = morphT * morphT * (3.0 - 2.0 * morphT);
+            d.pos = mix(prev.pos, d.pos, sm);
+            d.size = mix(prev.visible ? prev.size : 0.0, d.visible ? d.size : 0.0, sm);
+            d.visible = (d.size > 0.0004);
+        }
+
+        if (!d.visible || d.size < 0.0004) {
+            emitDegenerate(outVertices, baseV, d.pos);
+            return;
+        }
+
+        float3 fromEye = d.pos - eyePos;
+        float dist = max(length(fromEye), 0.05);
+        float3 dirFromEye = fromEye / dist;
+
+        // Horizontal head comfort cylinder
+        float horizDist = length(fromEye.xz);
+        float dy = fromEye.y;
+        bool inHeadBand = (dy > -0.55 && dy < 0.65);
+        if (inHeadBand && horizDist < 1.50) {
+            emitDegenerate(outVertices, baseV, d.pos);
+            return;
+        }
+        float comfortFade = inHeadBand ? smoothstep(1.50, 2.05, horizDist) : 1.0;
+
+        // Live ARKit GPU view-frustum culling
+        if (u.viewPos.w > 0.5 && dist > 0.65 && dot(dirFromEye, u.viewForward.xyz) < u.viewForward.w) {
+            emitDegenerate(outVertices, baseV, d.pos);
+            return;
+        }
+
+        // Camera-facing crisp pinpoint diamond (never blurry at floor grazing angles!)
+        float3 fwd = -dirFromEye;
+        float3 upRef = (abs(fwd.y) > 0.96) ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
+        float3 right = normalize(cross(upRef, fwd));
+        float3 up = cross(fwd, right);
+
+        float distBoost = clamp(dist * 0.24, 0.70, 2.5);
+        float rSz = d.size * distBoost * comfortFade;
+        float3 hR = right * rSz;
+        float3 hU = up * rSz;
+        float vCoord = d.laneV;
+
+        outVertices[baseV + 0u].position = d.pos - hR;
+        outVertices[baseV + 0u].uv = float2(0.08, vCoord);
+        outVertices[baseV + 1u].position = d.pos - hU;
+        outVertices[baseV + 1u].uv = float2(0.50, vCoord);
+        outVertices[baseV + 2u].position = d.pos + hR;
+        outVertices[baseV + 2u].uv = float2(0.92, vCoord);
+        outVertices[baseV + 3u].position = d.pos + hU;
+        outVertices[baseV + 3u].uv = float2(0.50, vCoord);
     }
 }

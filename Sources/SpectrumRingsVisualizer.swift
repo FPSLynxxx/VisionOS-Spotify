@@ -1,14 +1,12 @@
-// Metal GPU Compute 3D Kinetic Monolith Ring & Architectural Visualizer for VisionSpotify ImmersiveSpace.
-// Inspired by Mochie's VRChat particle choreography ("The Edge"):
-//   - 6,000 structured 3D geometric elements computed 100% on the M2 GPU via a single Metal compute pass
-//     writing directly into RealityKit's `LowLevelMesh.replace(bufferIndex:using:)` (1 draw call, 0 CPU loops!)
-//   - 100% OPAQUE sculpted diamond blades & beveled arc bars (ZERO opacityThreshold discard stalls,
-//     ZERO black boxes, ZERO per-frame LowLevelTexture uploads -> full M2 TBDR Early-Z HSR at locked 90 fps!)
-//   - True 3D multi-layer reactive centerpiece: 72-sector × 8-tier kinetic equalizer ring + 3 counter-rotating
-//     3D gyroscopic gimbal arcs + 3 cascading beat shockwave rings + 360° concentric obsidian floor wave grid
-//     + 12 coherent 360° horizon streams & overhead cathedral arches
-//   - Live off-main-thread ARKit head pose feeds GPU view-frustum culling (~60% behind head culled) AND
-//     a 1.50m horizontal head comfort cylinder (clear horizontally around eye level; floor & ceiling intact!)
+// Metal GPU Compute Dynamic Particle & Ribbon Visualizer for VisionSpotify ImmersiveSpace.
+// Inspired by Mochie's monochrome VRChat particle choreography (Dots, Rising Lines, Fireworks, Vortex):
+//   - 6,400 pure `.opaque` elements in 1 single `LowLevelMesh` draw call (0 alpha-discard, 100% M2 Early-Z HSR!):
+//       * Pool A (3,520 quads): 220 continuous 16-segment curved 3D ribbon trails with glowing white head tips
+//       * Pool B (2,880 quads): razor-crisp camera-facing micro-dots (rippling floor ocean, stardust ring, sparks)
+//   - Auto-Choreography smoothly evolves through Dots -> Lines -> Fireworks -> Vortex with 2.2s GPU morphs
+//     (and advances on song changes), or lock any single chapter directly from the Immersive controls.
+//   - Monochromatic album-hue ramp on pure 0,0,0 OLED black + live 1.50m horizontal head comfort cylinder
+//     + off-main-thread 30 Hz ARKit GPU view-frustum culling.
 
 import Metal
 import os
@@ -42,41 +40,46 @@ final class VisualizerHeadPoseSink: Sendable {
 @MainActor
 final class SpectrumRingsVisualizer {
     enum Mode: String, CaseIterable {
-        case edge
-        case ribbons
-        case supernova
-        case mandala
+        case auto
+        case lines
+        case dots
+        case fireworks
+        case vortex
 
         var label: String {
             switch self {
-            case .edge: return "Edge"
-            case .ribbons: return "Ribbons"
-            case .supernova: return "Supernova"
-            case .mandala: return "Mandala"
+            case .auto: return "Auto"
+            case .lines: return "Lines"
+            case .dots: return "Dots"
+            case .fireworks: return "Fireworks"
+            case .vortex: return "Vortex"
             }
         }
 
         var icon: String {
             switch self {
-            case .edge: return "circle.hexagongrid.fill"
-            case .ribbons: return "wind"
-            case .supernova: return "rays"
-            case .mandala: return "sparkles"
+            case .auto: return "wand.and.stars"
+            case .lines: return "wind"
+            case .dots: return "circle.dotted"
+            case .fireworks: return "sparkles"
+            case .vortex: return "hurricane"
             }
         }
 
-        var shaderIndex: Float {
+        /// Fixed chapter index for manual modes (`nil` for `.auto`).
+        var fixedChapter: Int? {
             switch self {
-            case .edge: return 0
-            case .ribbons: return 1
-            case .supernova: return 2
-            case .mandala: return 3
+            case .auto: return nil
+            case .lines: return 0
+            case .dots: return 1
+            case .fireworks: return 2
+            case .vortex: return 3
             }
         }
 
         var next: Mode {
             let all = Self.allCases
-            guard let idx = all.firstIndex(of: self) else { return .edge }
+            guard let idx = all.firstIndex(of: self) else { return .auto }
             return all[(idx + 1) % all.count]
         }
     }
@@ -119,13 +122,15 @@ final class SpectrumRingsVisualizer {
         case bufferAllocationFailed
     }
 
-    /// 6,000 structured geometric elements: ~2,200–2,800 visible opaque Early-Z quads after GPU frustum
-    /// + horizontal head-comfort culling (~0.3 ms compute, locked 90 fps with zero CPU stalls).
-    private static let elementCount = 6_000
-    /// Strictly 1 in-flight GPU compute frame guarantees `LowLevelMesh.replace` NEVER blocks `@MainActor`!
+    /// 6,400 pure `.opaque` elements (220 × 16-segment curved ribbons + 2,880 crisp camera-facing micro-dots).
+    private static let elementCount = 6_400
     private static let maxInFlightCommandBuffers = 1
     private static let beatInterval: Float = 0.5
-    private static let morphDuration: Float = 1.25
+    private static let manualMorphDuration: Float = 1.4
+    private static let autoMorphDuration: Float = 2.4
+    private static let autoChapterDuration: Float = 20.0
+    private static let autoOrder: [Int] = [1, 0, 2, 3] // Dots -> Lines -> Fireworks -> Vortex
+    private static let chapterNames: [String] = ["Lines", "Dots", "Fireworks", "Vortex"]
     /// cos(77°) ≈ 0.22 -> generous ~154° cone so fast head turns never see peripheral pop-in.
     private static let frustumCullCosThreshold: Float = 0.22
 
@@ -134,11 +139,18 @@ final class SpectrumRingsVisualizer {
     let root = Entity()
     let statusSummary: String
 
-    var mode: Mode = .edge {
+    var mode: Mode = .auto {
         didSet {
             guard oldValue != mode else { return }
-            previousMode = oldValue
-            morphProgress = 0
+            if let fixed = mode.fixedChapter {
+                transitionChapter(to: fixed, duration: Self.manualMorphDuration)
+            } else {
+                autoTimer = 0
+                let target = Self.autoOrder[autoOrderIndex]
+                if target != activeChapter {
+                    transitionChapter(to: target, duration: Self.manualMorphDuration)
+                }
+            }
         }
     }
 
@@ -154,33 +166,38 @@ final class SpectrumRingsVisualizer {
     private let particleEntity: ModelEntity
     private let inFlightLock = OSAllocatedUnfairLock(initialState: 0)
 
-    // MARK: - Animation & Audio State
+    // MARK: - Animation, Auto-Choreography & Monochrome Palette State
 
     private var time: Float = 0
     private var ringSpinAccum: Float = 0
     private var smoothEnergy: Float = 0.35
     private var beatClock: Float = 0
     private var beatEnvelope: Float = 0
-    // 3-slot cascading beat shockwave ring pool
-    private var shockRadii = SIMD3<Float>(1.5, 1.5, 1.5)
+    private var shockRadii = SIMD3<Float>(1.6, 1.6, 1.6)
     private var shockAlphas = SIMD3<Float>(0, 0, 0)
     private var nextShockSlot = 0
-    private var previousMode: Mode = .edge
-    private var morphProgress: Float = 1.0
 
-    // Disciplined moody architectural palette (deep jewel base, refined accent, cool metallic highlight)
+    private var previousChapter: Int = 1
+    private var activeChapter: Int = 1 // Start in Dots (Stardust Ring & Ocean Ripples)
+    private var morphProgress: Float = 1.0
+    private var activeMorphDuration: Float = 2.0
+    private var autoOrderIndex: Int = 0
+    private var autoTimer: Float = 0
+
+    // Default signature Mochie cool periwinkle-lavender monochrome ramp
     private var targetColors: [SIMD3<Float>] = [
-        SIMD3(0.24, 0.28, 0.62),
-        SIMD3(0.32, 0.64, 0.88),
-        SIMD3(0.86, 0.90, 0.98)
+        SIMD3(0.28, 0.26, 0.56),
+        SIMD3(0.62, 0.58, 0.96),
+        SIMD3(0.95, 0.95, 1.00)
     ]
     private var currentColors: [SIMD3<Float>] = [
-        SIMD3(0.24, 0.28, 0.62),
-        SIMD3(0.32, 0.64, 0.88),
-        SIMD3(0.86, 0.90, 0.98)
+        SIMD3(0.28, 0.26, 0.56),
+        SIMD3(0.62, 0.58, 0.96),
+        SIMD3(0.95, 0.95, 1.00)
     ]
     private var paletteDirty = true
     private var paletteColorAccumulator: Float = 0
+    private var hasReceivedFirstPalette = false
 
     private var eyeHeight: Float = 1.3
     private var ringRadius: Float = 2.6
@@ -207,21 +224,21 @@ final class SpectrumRingsVisualizer {
         self.particlePipeline = try device.makeComputePipelineState(function: particleFn)
         self.palettePipeline = try device.makeComputePipelineState(function: paletteFn)
 
-        // 1. Pre-generate deterministic structural seeds once.
+        // 1. Pre-generate deterministic seeds for all 6,400 elements once.
         var seeds = [ParticleSeed]()
         seeds.reserveCapacity(Self.elementCount)
         for i in 0..<Self.elementCount {
-            let fi = Float(i)
             let u1 = Float.random(in: 0...1)
             let u2 = Float.random(in: 0...1)
             let u3 = Float.random(in: 0...1)
-            let u4 = fi / Float(Self.elementCount)
-            let speed = Float.random(in: 0.7...1.3) * ((i & 1) == 0 ? 1 : -1)
-            let size = Float.random(in: 0.85...1.15)
+            let u4 = Float(i) / Float(Self.elementCount)
+            let speed = Float.random(in: 0.65...1.35) * ((i & 1) == 0 ? 1 : -1)
+            let size = Float.random(in: 0.80...1.20)
             let phase = Float.random(in: 0..<(2 * .pi))
+            let variant = Float.random(in: 0...1)
             seeds.append(ParticleSeed(
                 a: SIMD4(u1, u2, u3, u4),
-                b: SIMD4(speed, size, phase, Float(i % 4))
+                b: SIMD4(speed, size, phase, variant)
             ))
         }
         guard let seedBuffer = device.makeBuffer(
@@ -233,8 +250,7 @@ final class SpectrumRingsVisualizer {
         }
         self.seedBuffer = seedBuffer
 
-        // 2. Create crisp 256×64 HDR rgba16Float 4-lane architectural material strip
-        //    (16 rows per lane = zero bleed; updated ONLY when album palette changes — 0 per-frame texture uploads!).
+        // 2. Crisp 256×64 HDR rgba16Float 4-lane monochrome luminance strip (updated ONLY on album change!).
         var palDesc = LowLevelTexture.Descriptor()
         palDesc.textureType = .type2D
         palDesc.pixelFormat = .rgba16Float
@@ -246,8 +262,7 @@ final class SpectrumRingsVisualizer {
         self.paletteLowLevelTexture = palLLT
         let palTexRes = try TextureResource(from: palLLT)
 
-        // 3. Single-draw-call 6,000-element LowLevelMesh with 100% OPAQUE UnlitMaterial:
-        //    ZERO alpha-discard stalls (full M2 TBDR Early-Z HSR), ZERO black boxes, ZERO transparent overdraw!
+        // 3. Single-draw-call 6,400-element LowLevelMesh with 100% OPAQUE UnlitMaterial (full M2 Early-Z HSR!).
         let mesh = try Self.makeParticleQuadMesh(elementCount: Self.elementCount)
         self.particleMesh = mesh
         var mat = UnlitMaterial()
@@ -256,82 +271,94 @@ final class SpectrumRingsVisualizer {
         self.particleEntity = ModelEntity(mesh: try MeshResource(from: mesh), materials: [mat])
         root.addChild(particleEntity)
 
-        self.statusSummary = "Metal GPU ready (\(device.name), \(Self.elementCount) opaque 3D elements)"
+        self.statusSummary = "Metal GPU ready (\(device.name), \(Self.elementCount) opaque ribbons+dots)"
 
-        // Prime initial palette strip and geometry safely on @MainActor.
-        dispatchMetalFrame(isPlaying: true, bass: 0.35, mid: 0.30, high: 0.25)
+        // Prime initial monochrome strip and geometry safely on @MainActor.
+        dispatchMetalFrame(isPlaying: true, bass: 0.30, mid: 0.28, high: 0.24)
     }
 
-    // MARK: - Layout & Palette
+    // MARK: - Layout, Choreography & Monochrome Palette
 
     func updateLayout(eyeHeight: Float, ringRadius: Float, stageCenter: SIMD3<Float>) {
         self.eyeHeight = eyeHeight
         self.ringRadius = ringRadius
         let distanceScale = ringRadius / 2.6
-        // Position the 3D Kinetic Eclipse Ring directly behind the levitating 3D vinyl stage.
         self.coreCenter = SIMD3(stageCenter.x, stageCenter.y, stageCenter.z - 0.90 * distanceScale)
     }
 
-    /// Derive a moody, disciplined, architectural 3-tier palette from the current album cover
-    /// (deep atmospheric base + refined hero accent + crisp metallic ice-white highlight — never candy neon!).
+    /// Derive a cohesive single-hue monochrome ramp from the current album cover
+    /// (deep twilight mono -> luminous Mochie filament -> pure blazing white tips).
+    /// Also gently advances the Auto-Choreography chapter when a new song starts!
     func setPalette(_ palette: [SIMD3<Float>]) {
         guard !palette.isEmpty else { return }
-        let c0 = palette[0]
-        let c1 = palette.count > 1 ? palette[1] : c0
+
+        // Pick the single cleanest hue from the album art; fall back to iconic cool periwinkle-lavender if gray.
+        var bestHue: CGFloat = 0.68
+        var bestSat: CGFloat = 0.0
+        for rgb in palette {
+            var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
+                .getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+            if s > bestSat && b > 0.18 {
+                bestSat = s
+                bestHue = h
+            }
+        }
+        let effectiveHue: CGFloat = bestSat > 0.12 ? bestHue : 0.68
+        let deepSat: CGFloat = bestSat > 0.12 ? min(max(bestSat * 0.72, 0.34), 0.58) : 0.48
+        let midSat: CGFloat = bestSat > 0.12 ? min(max(bestSat * 0.56, 0.26), 0.46) : 0.38
+
         targetColors = [
-            Self.gradeAtmosphericBase(c0),
-            Self.gradeHeroAccent(c1),
-            Self.gradeMetallicHighlight(c0)
+            Self.hsbColor(hue: effectiveHue, sat: deepSat, bri: 0.48),
+            Self.hsbColor(hue: effectiveHue, sat: midSat, bri: 0.92),
+            Self.hsbColor(hue: effectiveHue, sat: 0.08, bri: 1.00)
         ]
         paletteDirty = true
+
+        // On subsequent song changes while in Auto mode, smoothly morph to a fresh visual chapter!
+        if hasReceivedFirstPalette && mode == .auto && autoTimer > 5.0 {
+            advanceAutoChapter()
+        }
+        hasReceivedFirstPalette = true
     }
 
-    private static func gradeAtmosphericBase(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
-        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
-            .getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-        // Rich, deep atmospheric jewel tone (keeps moody contrast instead of bright pastel)
-        let graded = UIColor(
-            hue: h,
-            saturation: min(max(s * 0.95, 0.32), 0.78),
-            brightness: min(max(b * 0.72, 0.36), 0.68),
-            alpha: 1
-        )
-        var r: CGFloat = 0, g: CGFloat = 0, bl: CGFloat = 0
-        graded.getRed(&r, green: &g, blue: &bl, alpha: &a)
-        return SIMD3(Float(r), Float(g), Float(bl))
+    private static func hsbColor(hue: CGFloat, sat: CGFloat, bri: CGFloat) -> SIMD3<Float> {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(hue: hue, saturation: sat, brightness: bri, alpha: 1)
+            .getRed(&r, green: &g, blue: &b, alpha: &a)
+        return SIMD3(Float(r), Float(g), Float(b))
     }
 
-    private static func gradeHeroAccent(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
-        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
-            .getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-        // Refined luminous accent filament (controlled saturation so it stays sleek and cinematic)
-        let graded = UIColor(
-            hue: h,
-            saturation: min(max(s * 0.88, 0.40), 0.76),
-            brightness: min(max(b * 0.95, 0.62), 0.90),
-            alpha: 1
-        )
-        var r: CGFloat = 0, g: CGFloat = 0, bl: CGFloat = 0
-        graded.getRed(&r, green: &g, blue: &bl, alpha: &a)
-        return SIMD3(Float(r), Float(g), Float(bl))
+    private func transitionChapter(to nextChapter: Int, duration: Float) {
+        guard nextChapter != activeChapter else { return }
+        previousChapter = activeChapter
+        activeChapter = nextChapter
+        activeMorphDuration = max(duration, 0.2)
+        morphProgress = 0
     }
 
-    private static func gradeMetallicHighlight(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
-        // Cool metallic starlight / silver highlight subtly tinted by the album's hue
-        let tint = gradeHeroAccent(rgb)
-        return SIMD3<Float>(0.88, 0.91, 0.97) * 0.84 + tint * 0.16
+    private func advanceAutoChapter() {
+        autoTimer = 0
+        autoOrderIndex = (autoOrderIndex + 1) % Self.autoOrder.count
+        transitionChapter(to: Self.autoOrder[autoOrderIndex], duration: Self.autoMorphDuration)
     }
 
-    // MARK: - 90 Hz Frame Update (Zero CPU Particle Loops, Zero Per-Frame Texture Uploads!)
+    // MARK: - 90 Hz Frame Update
 
     func update(deltaTime: Float, isPlaying: Bool, audio: AudioLevels? = nil) {
         let dt = min(deltaTime, 1.0 / 20.0)
         time += dt
 
         if morphProgress < 1.0 {
-            morphProgress = min(1.0, morphProgress + dt / Self.morphDuration)
+            morphProgress = min(1.0, morphProgress + dt / activeMorphDuration)
+        }
+
+        // Dynamic Auto-Choreography: organically evolve between Dots, Lines, Fireworks, and Vortex!
+        if mode == .auto && isPlaying {
+            autoTimer += dt
+            if autoTimer >= Self.autoChapterDuration {
+                advanceAutoChapter()
+            }
         }
 
         let liveAudio = (audio?.isActive == true) ? audio : nil
@@ -342,7 +369,7 @@ final class SpectrumRingsVisualizer {
                 beatEnvelope = 1.0
                 triggeredBeat = true
             } else {
-                beatEnvelope = max(liveAudio.bass, beatEnvelope * exp(-7.5 * dt))
+                beatEnvelope = max(liveAudio.bass, beatEnvelope * exp(-7.2 * dt))
             }
         } else {
             if isPlaying {
@@ -353,48 +380,37 @@ final class SpectrumRingsVisualizer {
                     triggeredBeat = true
                 }
             }
-            beatEnvelope *= exp(-6.2 * dt)
+            beatEnvelope *= exp(-6.0 * dt)
         }
 
-        let bass = liveAudio?.bass ?? (isPlaying ? beatEnvelope * 0.82 : 0.10)
-        let mid = liveAudio?.mid ?? (isPlaying ? 0.36 + 0.34 * beatEnvelope : 0.10)
-        let high = liveAudio?.high ?? (isPlaying ? 0.30 + 0.32 * beatEnvelope : 0.08)
+        let bass = liveAudio?.bass ?? (isPlaying ? beatEnvelope * 0.80 : 0.08)
+        let mid = liveAudio?.mid ?? (isPlaying ? 0.36 + 0.34 * beatEnvelope : 0.08)
+        let high = liveAudio?.high ?? (isPlaying ? 0.28 + 0.32 * beatEnvelope : 0.06)
 
-        let targetEnergy = isPlaying ? (0.35 + 0.45 * bass + 0.25 * mid) : 0.12
-        smoothEnergy += (targetEnergy - smoothEnergy) * min(1.0, dt * 4.5)
-        // Energy-coupled ring spin phase: accelerates cleanly on beats, glides gracefully when quiet
-        ringSpinAccum += dt * (isPlaying ? (0.45 + 1.15 * bass + 0.65 * beatEnvelope) : 0.12)
+        let targetEnergy = isPlaying ? (0.32 + 0.45 * bass + 0.28 * mid) : 0.10
+        smoothEnergy += (targetEnergy - smoothEnergy) * min(1.0, dt * 4.0)
+        ringSpinAccum += dt * (isPlaying ? (0.42 + 1.05 * bass + 0.55 * beatEnvelope) : 0.10)
 
-        // Launch the next cascading 3D beat shockwave ring on every beat onset
+        // Cascading 3-slot beat shockwave pool (drives floor ocean ripples)
         if triggeredBeat {
             switch nextShockSlot {
-            case 0:
-                shockRadii.x = 0.0
-                shockAlphas.x = 1.0
-            case 1:
-                shockRadii.y = 0.0
-                shockAlphas.y = 1.0
-            default:
-                shockRadii.z = 0.0
-                shockAlphas.z = 1.0
+            case 0: shockRadii.x = 0.0; shockAlphas.x = 1.0
+            case 1: shockRadii.y = 0.0; shockAlphas.y = 1.0
+            default: shockRadii.z = 0.0; shockAlphas.z = 1.0
             }
             nextShockSlot = (nextShockSlot + 1) % 3
         }
-
-        // Advance all 3 shockwave rings smoothly outward
-        let shockSpeed: Float = 0.68
-        let shockDecay: Float = 0.85
         for slot in 0..<3 {
             if shockAlphas[slot] > 0.005 {
-                shockRadii[slot] += dt * shockSpeed
-                shockAlphas[slot] = max(0, shockAlphas[slot] - dt * shockDecay)
+                shockRadii[slot] += dt * 0.62
+                shockAlphas[slot] = max(0, shockAlphas[slot] - dt * 0.78)
             } else {
                 shockAlphas[slot] = 0
                 shockRadii[slot] = 1.6
             }
         }
 
-        // Smoothly ease moody palette colors toward the current album cover
+        // Smoothly ease monochrome album hue
         let colorRate = min(1.0, dt * 1.4)
         var maxDelta: Float = 0
         for i in 0..<3 {
@@ -435,7 +451,7 @@ final class SpectrumRingsVisualizer {
         var uniforms = EdgeUniforms(
             timeData: SIMD4(time, 1.0 / 90.0, beatEnvelope, morphProgress),
             audioData: SIMD4(bass, mid, high, isPlaying ? 1.0 : 0.0),
-            modeData: SIMD4(previousMode.shaderIndex, mode.shaderIndex, eyeHeight, ringRadius),
+            modeData: SIMD4(Float(previousChapter), Float(activeChapter), eyeHeight, ringRadius),
             coreCenter: SIMD4(coreCenter.x, coreCenter.y, coreCenter.z, Float(Self.elementCount)),
             color0: SIMD4(currentColors[0].x, currentColors[0].y, currentColors[0].z, smoothEnergy),
             color1: SIMD4(currentColors[1].x, currentColors[1].y, currentColors[1].z, ringSpinAccum),
@@ -482,9 +498,11 @@ final class SpectrumRingsVisualizer {
         commandBuffer.commit()
 
         let encodeElapsed = CACurrentMediaTime() - encodeStart
+        let chapterName = Self.chapterNames[min(max(activeChapter, 0), Self.chapterNames.count - 1)]
+        let perfLabel = (mode == .auto) ? "Auto·\(chapterName)" : mode.label
         PerfMonitor.recordMetalEncode(
             deviceName: device.name,
-            modeName: mode.label,
+            modeName: perfLabel,
             particles: Self.elementCount,
             triangles: Self.elementCount * 2,
             replaceSeconds: replaceElapsed,
@@ -492,7 +510,7 @@ final class SpectrumRingsVisualizer {
         )
     }
 
-    // MARK: - LowLevelMesh Builder (1 Single Opaque Draw Call for 6,000 3D Geometric Elements)
+    // MARK: - LowLevelMesh Builder (1 Single Opaque Draw Call for 6,400 Elements)
 
     private static func makeParticleQuadMesh(elementCount: Int) throws -> LowLevelMesh {
         var descriptor = LowLevelMesh.Descriptor()
@@ -519,7 +537,7 @@ final class SpectrumRingsVisualizer {
                 indices[i + 5] = v + 3
             }
         }
-        let bounds = BoundingBox(min: SIMD3(-14, -2, -16), max: SIMD3(14, 14, 14))
+        let bounds = BoundingBox(min: SIMD3(-16, -2, -16), max: SIMD3(16, 16, 16))
         mesh.parts.replaceAll([
             LowLevelMesh.Part(indexCount: elementCount * 6, topology: .triangle, bounds: bounds)
         ])

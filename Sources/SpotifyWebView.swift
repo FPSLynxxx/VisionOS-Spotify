@@ -278,7 +278,7 @@ final class SpotifyWebViewModel: ObservableObject {
     }
     @Published var immersiveVisualizerMode: SpectrumRingsVisualizer.Mode = {
         let raw = UserDefaults.standard.string(forKey: DefaultsKey.immersiveVizMode) ?? ""
-        return SpectrumRingsVisualizer.Mode(rawValue: raw) ?? .edge
+        return SpectrumRingsVisualizer.Mode(rawValue: raw) ?? .auto
     }() {
         didSet { UserDefaults.standard.set(immersiveVisualizerMode.rawValue, forKey: DefaultsKey.immersiveVizMode) }
     }
