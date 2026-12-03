@@ -87,6 +87,9 @@ final class SpotifyWebViewModel: ObservableObject {
     @Published var isMainWindowMounted = false
     /// Tracks whether the detached Floating Lyrics window is open.
     @Published var isFloatingLyricsOpen = false
+    /// Incremented on wake and on exiting ImmersiveSpace to force visionOS to rebuild `.glassBackgroundEffect`
+    /// surfaces cleanly on `.windowStyle(.plain)` Mini Player windows (never touches WKWebView).
+    @Published private(set) var glassRefreshGeneration: Int = 0
     /// Weak reference to the main `ContentView` scene so `applyWindowGeometry` never resizes detached windows.
     weak var mainWindowScene: UIWindowScene?
 
@@ -344,16 +347,20 @@ final class SpotifyWebViewModel: ObservableObject {
         if !hasActiveImmersiveScene {
             debugLog("Wake check: ImmersiveSpace was dismissed during sleep — restoring main window")
             isImmersiveOpen = false
+            bringMainWindowToFront()
         }
     }
 
     /// Ensures the main window is visible and matches `isMiniPlayer` geometry if visionOS reset/corrupted it on wake,
     /// without nudging windows whose size is already close to expected.
     func reconcileMainWindowVisibilityAndGeometry(force: Bool = false) {
+        glassRefreshGeneration &+= 1
         guard let scene = mainWindowScene ?? webView?.window?.windowScene else { return }
         for window in scene.windows {
             if window.isHidden { window.isHidden = false }
             if window.alpha < 0.99 { window.alpha = 1.0 }
+            window.rootViewController?.view.setNeedsLayout()
+            window.rootViewController?.view.layoutIfNeeded()
         }
         let current = scene.coordinateSpace.bounds.size
         let drifted: Bool
@@ -463,11 +470,38 @@ final class SpotifyWebViewModel: ObservableObject {
         }
     }
 
+    /// Forces the main window (and any open detached windows) back to visible & freshly composited
+    /// after exiting `ImmersiveSpace` or waking from visionOS sleep.
+    func bringMainWindowToFront() {
+        glassRefreshGeneration &+= 1
+        let windowScenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in windowScenes {
+            for window in scene.windows {
+                window.isHidden = false
+                window.alpha = 1.0
+                window.rootViewController?.view.setNeedsLayout()
+                window.rootViewController?.view.layoutIfNeeded()
+                window.rootViewController?.view.setNeedsDisplay()
+            }
+        }
+        if let scene = mainWindowScene ?? webView?.window?.windowScene {
+            UIApplication.shared.requestSceneSessionActivation(scene.session, userActivity: nil, options: nil, errorHandler: nil)
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard let self else { return }
+            self.reconcileMainWindowVisibilityAndGeometry(force: false)
+        }
+    }
+
     func toggleImmersive(open: OpenImmersiveSpaceAction, dismiss: DismissImmersiveSpaceAction) {
         Task {
             if isImmersiveOpen {
                 debugLog("Dismissing immersive space")
+                isImmersiveOpen = false
+                bringMainWindowToFront()
                 await dismiss()
+                bringMainWindowToFront()
             } else {
                 let result = await open(id: Self.immersiveSpaceID)
                 debugLog("openImmersiveSpace result: \(String(describing: result))")

@@ -860,14 +860,31 @@ final class SpotifyMediaBridge {
                 .replace('ab67616d00001e02', 'ab67616d0000b273');
         }
 
+        function isValidArtworkURL(url) {
+            if (!url || !url.startsWith('https://')) return false;
+            // Skip Spotify's animated playing equalizer GIF & UI icons injected into column 1 of playing rows.
+            if (/equalis|equaliz|\\.gif(?:\\?|$)|\\.svg(?:\\?|$)|spotifycdn\\.com\\/cdn\\/images\\//i.test(url)) return false;
+            return true;
+        }
+
+        function findCoverImg(container) {
+            if (!container) return null;
+            const imgs = container.querySelectorAll('img[src^="https://"]');
+            for (const img of imgs) {
+                if (isValidArtworkURL(img.getAttribute('src') || '')) return img;
+            }
+            return null;
+        }
+
         function bestImgSrc(img) {
             if (!img) return '';
             const srcset = img.getAttribute('srcset');
             if (srcset) {
-                const candidates = srcset.split(',').map(s => s.trim().split(/\\s+/)[0]).filter(u => u && u.startsWith('https://'));
+                const candidates = srcset.split(',').map(s => s.trim().split(/\\s+/)[0]).filter(u => isValidArtworkURL(u));
                 if (candidates.length) return upgradeArtworkURL(candidates[candidates.length - 1]);
             }
-            return upgradeArtworkURL(img.getAttribute('src') || '');
+            const src = img.getAttribute('src') || '';
+            return isValidArtworkURL(src) ? upgradeArtworkURL(src) : '';
         }
 
         function readTrackRows(path) {
@@ -891,14 +908,16 @@ final class SpotifyMediaBridge {
                     const t = (el.textContent || '').trim();
                     if (el.children.length === 0 && /^\\d{1,2}:\\d{2}$/.test(t)) duration = t;
                 });
-                const img = row.querySelector('img[src^="https://"]');
+                const img = findCoverImg(row);
+                const prev = cache[rowIndex];
+                const artworkURL = bestImgSrc(img) || (prev && prev.artworkURL) || '';
                 const rowLikeBtn = row.querySelector('button[data-testid="add-button"]');
                 const isLiked = !!(rowLikeBtn && rowLikeBtn.getAttribute('aria-checked') === 'true');
                 cache[rowIndex] = {
                     rowIndex, title,
                     artist: Array.from(new Set(artists)).join(', '),
                     duration,
-                    artworkURL: bestImgSrc(img),
+                    artworkURL,
                     isLiked,
                     artistHref
                 };
@@ -1301,7 +1320,7 @@ final class SpotifyMediaBridge {
                     const t = (el.textContent || '').trim();
                     if (el.children.length === 0 && /^\\d{1,2}:\\d{2}$/.test(t)) duration = t;
                 });
-                const img = row.querySelector('img[src^="https://"]');
+                const img = findCoverImg(row);
                 const rowLikeBtn = row.querySelector('button[data-testid="add-button"]');
                 out.push({
                     rowIndex, title,
@@ -1324,7 +1343,7 @@ final class SpotifyMediaBridge {
                 el.children.length === 0 && /monthly listeners/i.test(el.textContent || '')
             );
             const subtitle = listenersEl ? listenersEl.textContent.trim() : 'Artist';
-            const heroImg = document.querySelector('[data-testid="artist-page"] img[src^="https://"], main img[src^="https://"]');
+            const heroImg = findCoverImg(document.querySelector('[data-testid="artist-page"]')) || findCoverImg(document.querySelector('main'));
             const artworkURL = bestImgSrc(heroImg);
 
             const topTracks = [];
@@ -1346,7 +1365,7 @@ final class SpotifyMediaBridge {
                     const t = (el.textContent || '').trim();
                     if (el.children.length === 0 && /^\\d{1,2}:\\d{2}$/.test(t)) duration = t;
                 });
-                const img = row.querySelector('img[src^="https://"]');
+                const img = findCoverImg(row);
                 const rowLikeBtn = row.querySelector('button[data-testid="add-button"]');
                 topTracks.push({
                     rowIndex, title, artist: name, duration,
@@ -1485,7 +1504,7 @@ final class SpotifyMediaBridge {
                     const t = (el.textContent || '').trim();
                     if (el.children.length === 0 && /^\\d{1,2}:\\d{2}$/.test(t)) duration = t;
                 });
-                const img = row.querySelector('img[src^="https://"]');
+                const img = findCoverImg(row);
                 const rowLikeBtn = row.querySelector('button[data-testid="add-button"]');
                 songs.push({
                     rowIndex, title,

@@ -62,6 +62,7 @@ struct MiniPlayerView: View {
             // Bottom Centered Liquid Glass Transport & Scrub Bar
             transportBar
         }
+        .id("mini-cards-\(model.glassRefreshGeneration)")
         .padding(10)
         .frame(
             width: isDetachedWindow ? (karaokeActive ? 920 : 540) : nil,

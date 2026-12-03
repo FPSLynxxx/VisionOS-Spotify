@@ -43,28 +43,31 @@ struct ContentView: View {
                 }
                 .clipped()
 
-            if model.isImmersiveOpen {
-                // Only the immersive space's own panel stays visible; the page keeps playing hidden.
-                EmptyView()
-            } else if model.isMiniPlayer {
-                MiniPlayerView(model: model)
-                    .transition(.opacity)
-            } else if model.isCoverflowMode {
-                CoverflowView(model: model)
-                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
-            } else if model.isLyricsMode {
-                LyricsView(model: model)
-                    .transition(.opacity)
-            } else if model.activeArtistHref != nil && !model.showsWebSurface {
-                ArtistView(model: model)
-                    .transition(.opacity)
-            } else if model.isSearchMode && !model.showsWebSurface {
-                SearchView(model: model)
-                    .transition(.opacity)
-            } else if !model.showsWebSurface {
-                LibraryView(model: model)
-                    .transition(.opacity)
+            // Keep the active native surface mounted (never replace with EmptyView() during ImmersiveSpace!)
+            // so visionOS never culls or freezes the `.plain` window's Liquid Glass backing layer when exiting
+            // Immersive back into Mini Player or waking from sleep.
+            Group {
+                if model.isMiniPlayer {
+                    MiniPlayerView(model: model)
+                } else if model.isCoverflowMode {
+                    CoverflowView(model: model)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                } else if model.isLyricsMode {
+                    LyricsView(model: model)
+                        .transition(.opacity)
+                } else if model.activeArtistHref != nil && !model.showsWebSurface {
+                    ArtistView(model: model)
+                        .transition(.opacity)
+                } else if model.isSearchMode && !model.showsWebSurface {
+                    SearchView(model: model)
+                        .transition(.opacity)
+                } else if !model.showsWebSurface {
+                    LibraryView(model: model)
+                        .transition(.opacity)
+                }
             }
+            .opacity(model.isImmersiveOpen ? 0 : 1)
+            .allowsHitTesting(!model.isImmersiveOpen)
         }
         .overlay(alignment: .top) {
             VStack(spacing: 8) {

@@ -61,7 +61,14 @@ struct ImmersiveView: View {
         } attachments: {
             Attachment(id: "controls") {
                 ImmersiveControls(model: model) {
-                    Task { await dismissImmersiveSpace() }
+                    Task { @MainActor in
+                        // Restore main window content & Liquid Glass BEFORE dismissing ImmersiveSpace
+                        // so Mini Player is already rendered and visible the moment the space closes.
+                        model.isImmersiveOpen = false
+                        model.bringMainWindowToFront()
+                        await dismissImmersiveSpace()
+                        model.bringMainWindowToFront()
+                    }
                 }
             }
             Attachment(id: "profiler") {
@@ -166,6 +173,7 @@ struct ImmersiveView: View {
             if model.immersiveLiveAudio {
                 model.stopImmersiveLiveAudioPreservingPlayback()
             }
+            model.bringMainWindowToFront()
             PerfMonitor.shared.isExportEnabled = false
             PerfMonitor.shared.stopMainThreadWatchdog()
             updateSubscription?.cancel()
@@ -755,6 +763,7 @@ final class ImmersiveScene {
 
     private var visualizer: SpectrumRingsVisualizer?
     private var cardsByKey: [String: ModelEntity] = [:]
+    private var cardArtworkURLByKey: [String: String] = [:]
     private var textureCache: [String: TextureResource] = [:]
     private var inFlightTextures: [String: Task<TextureResource?, Never>] = [:]
     private var badgeMeshCache: [String: MeshResource] = [:]
@@ -871,7 +880,8 @@ final class ImmersiveScene {
             mesh: .generatePlane(width: Self.cardSize + 0.05, height: Self.cardSize + 0.05, cornerRadius: 0.04),
             materials: [indicatorMaterial]
         )
-        ringIndicator.position = [0, 0, -0.004]
+        // Generous Z-separation behind the playing card prevents depth-buffer bleed-through at 2.6–5.7m.
+        ringIndicator.position = [0, 0, -0.018]
 
         var glowMaterial = UnlitMaterial(color: UIColor(white: 1, alpha: 1))
         glowMaterial.blending = .transparent(opacity: 0.75)
@@ -879,7 +889,7 @@ final class ImmersiveScene {
             mesh: .generatePlane(width: Self.cardSize + 0.08, height: Self.cardSize + 0.08, cornerRadius: 0.05),
             materials: [glowMaterial]
         )
-        armedGlow.position = [0, 0, -0.006]
+        armedGlow.position = [0, 0, -0.024]
 
         var outlineMaterial = UnlitMaterial(color: .white)
         outlineMaterial.blending = .transparent(opacity: 0.7)
@@ -1124,7 +1134,19 @@ final class ImmersiveScene {
 
     func updateRing(entries: [RingEntry]) {
         let keys = entries.map(\.key)
-        guard keys != builtKeys else { return }
+        if keys == builtKeys {
+            // Even when ring keys haven't changed, refresh any card whose artwork URL newly arrived or updated.
+            ringEntries = entries
+            for entry in entries where !entry.artworkURL.isEmpty {
+                if let card = cardsByKey[entry.key], cardArtworkURLByKey[entry.key] != entry.artworkURL {
+                    Task { [weak self, weak card] in
+                        guard let self, let card else { return }
+                        await self.applyTexture(urlString: entry.artworkURL, to: card, cardKey: entry.key)
+                    }
+                }
+            }
+            return
+        }
         PerfMonitor.shared.mark("ring rebuilt (\(entries.count) songs)")
 
         PerfMonitor.shared.measure("ring rebuild") {
@@ -1133,6 +1155,7 @@ final class ImmersiveScene {
             grabbedKey = nil
             isArmed = false
             cardsByKey = cardsByKey.filter { keys.contains($0.key) }
+            cardArtworkURLByKey = cardArtworkURLByKey.filter { keys.contains($0.key) }
             ringEntries = entries
             builtKeys = keys
             focusedKey = nil
@@ -1141,7 +1164,18 @@ final class ImmersiveScene {
             ringIsFullCircle = count * Self.cardPitch >= 2 * .pi * ringRadius - 0.001
             ringStep = ringIsFullCircle ? 2 * .pi / count : Self.cardPitch / ringRadius
             for entry in entries {
-                let card = cardsByKey[entry.key] ?? makeCard(for: entry)
+                let card: ModelEntity
+                if let existing = cardsByKey[entry.key] {
+                    card = existing
+                    if !entry.artworkURL.isEmpty && cardArtworkURLByKey[entry.key] != entry.artworkURL {
+                        Task { [weak self, weak card] in
+                            guard let self, let card else { return }
+                            await self.applyTexture(urlString: entry.artworkURL, to: card, cardKey: entry.key)
+                        }
+                    }
+                } else {
+                    card = makeCard(for: entry)
+                }
                 cardsByKey[entry.key] = card
                 ringRoot.addChild(card)
             }
@@ -1371,15 +1405,16 @@ final class ImmersiveScene {
 
         Task { [weak self, weak card] in
             guard let self, let card else { return }
-            await self.applyTexture(urlString: entry.artworkURL, to: card)
+            await self.applyTexture(urlString: entry.artworkURL, to: card, cardKey: entry.key)
         }
         return card
     }
 
-    private func applyTexture(urlString: String, to entity: ModelEntity) async {
+    private func applyTexture(urlString: String, to entity: ModelEntity, cardKey: String) async {
         guard !urlString.isEmpty else { return }
         if let cached = textureCache[urlString] {
             entity.model?.materials = [Self.texturedMaterial(cached)]
+            cardArtworkURLByKey[cardKey] = urlString
             return
         }
         let loadTask: Task<TextureResource?, Never>
@@ -1417,6 +1452,7 @@ final class ImmersiveScene {
         }
         textureCache[urlString] = texture
         entity.model?.materials = [Self.texturedMaterial(texture)]
+        cardArtworkURLByKey[cardKey] = urlString
     }
 
     // MARK: Now Playing artwork, vinyl tint, floor glow, and 2-sphere sky
