@@ -527,6 +527,12 @@ final class SpotifyMediaBridge {
     // MARK: - Script Message Handling
 
     func handleScriptMessage(_ body: Any) {
+        PerfMonitor.shared.measure("bridge msg") {
+            handleScriptMessageImpl(body)
+        }
+    }
+
+    private func handleScriptMessageImpl(_ body: Any) {
         guard let dict = body as? [String: Any] else { return }
 
         if let event = dict["event"] as? String {

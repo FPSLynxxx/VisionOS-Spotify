@@ -178,7 +178,9 @@ final class SpectrumRingsVisualizer {
                     )
                 }
 
+                let replaceStart = CACurrentMediaTime()
                 let vertexBuffer = particleMesh.replace(bufferIndex: 0, using: commandBuffer)
+                let replaceElapsed = CACurrentMediaTime() - replaceStart
                 encoder.setComputePipelineState(particlePipeline)
                 encoder.setBuffer(seedBuffer, offset: 0, index: 0)
                 encoder.setBuffer(vertexBuffer, offset: 0, index: 1)
@@ -205,6 +207,7 @@ final class SpectrumRingsVisualizer {
                     modeName: modeLabel,
                     particles: elementCount,
                     triangles: elementCount * 2,
+                    replaceSeconds: replaceElapsed,
                     encodeSeconds: encodeElapsed
                 )
             }

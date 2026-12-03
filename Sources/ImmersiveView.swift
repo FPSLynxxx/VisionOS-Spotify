@@ -44,22 +44,24 @@ struct ImmersiveView: View {
                 }
             }
         } update: { _, attachments in
-            if let profiler = attachments.entity(for: "profiler"), profiler.parent == nil {
-                scene.attachBesidePanel(profiler)
+            PerfMonitor.shared.measure("RealityView.update") {
+                if let profiler = attachments.entity(for: "profiler"), profiler.parent == nil {
+                    scene.attachBesidePanel(profiler)
+                }
+                if let lyrics = attachments.entity(for: "lyrics"), lyrics.parent == nil {
+                    scene.attachStageLyrics(lyrics)
+                }
+                if let stageTitle = attachments.entity(for: "stageTitle"), stageTitle.parent == nil {
+                    scene.attachStageTitle(stageTitle)
+                }
+                scene.setVisible(
+                    ring: model.immersiveShowsRing,
+                    stage: model.immersiveShowsStage,
+                    visualizer: model.immersiveShowsVisualizer,
+                    lyrics: model.immersiveShowsLyrics,
+                    visualizerMode: model.immersiveVisualizerMode
+                )
             }
-            if let lyrics = attachments.entity(for: "lyrics"), lyrics.parent == nil {
-                scene.attachStageLyrics(lyrics)
-            }
-            if let stageTitle = attachments.entity(for: "stageTitle"), stageTitle.parent == nil {
-                scene.attachStageTitle(stageTitle)
-            }
-            scene.setVisible(
-                ring: model.immersiveShowsRing,
-                stage: model.immersiveShowsStage,
-                visualizer: model.immersiveShowsVisualizer,
-                lyrics: model.immersiveShowsLyrics,
-                visualizerMode: model.immersiveVisualizerMode
-            )
         } attachments: {
             Attachment(id: "controls") {
                 ImmersiveControls(model: model) {
@@ -176,9 +178,7 @@ struct ImmersiveView: View {
             model.isImmersiveOpen = true
             PerfMonitor.shared.reset()
             PerfMonitor.shared.isExportEnabled = model.immersiveShowsProfiler
-            if model.immersiveShowsProfiler {
-                PerfMonitor.shared.startMainThreadWatchdog()
-            }
+            PerfMonitor.shared.startSessionLogging(tag: "immersive")
             scene.updateRing(entries: currentRingEntries())
             scene.focusSong(title: model.playback.title)
             scene.updateArtwork(model.artworkImage)
@@ -198,17 +198,12 @@ struct ImmersiveView: View {
             headTrackingSession?.stop()
             headTrackingSession = nil
             PerfMonitor.shared.isExportEnabled = false
-            PerfMonitor.shared.stopMainThreadWatchdog()
+            PerfMonitor.shared.stopSessionLogging()
             updateSubscription?.cancel()
             updateSubscription = nil
         }
         .onChange(of: model.immersiveShowsProfiler) { _, enabled in
             PerfMonitor.shared.isExportEnabled = enabled
-            if enabled {
-                PerfMonitor.shared.startMainThreadWatchdog()
-            } else {
-                PerfMonitor.shared.stopMainThreadWatchdog()
-            }
         }
         .onChange(of: model.ringContext) { _, _ in
             if model.immersiveRingMode == .tracks {
@@ -758,6 +753,10 @@ private struct PerfOverlay: View {
             Text("\(snapshot.hitchesLastMinute) hitches (>25 ms) in the last minute")
                 .foregroundStyle(snapshot.hitchesLastMinute > 0 ? Color.orange : Color.secondary)
 
+            Text(String(format: "RAM %.0f MB · CPU %.0f%% · thermal %@",
+                        snapshot.system.memoryMB, snapshot.system.cpuUsagePct, snapshot.system.thermalState))
+                .foregroundStyle(.secondary)
+
             if snapshot.metal.isActive {
                 let m = snapshot.metal
                 Text("Metal GPU (\(m.deviceName)) · \(m.modeName)")
@@ -766,8 +765,9 @@ private struct PerfOverlay: View {
                     .padding(.top, 4)
                 Text(String(format: "%d pts · %dk tris · %d disp/s · %d skips",
                             m.activeParticles, m.activeTriangles / 1000, m.dispatchesPerSec, m.skippedFrames))
-                Text(String(format: "CPU encode  avg %.2f ms  max %.2f ms", m.encodeAvgMs, m.encodeMaxMs))
-                Text(String(format: "GPU shader  avg %.2f ms  max %.2f ms", m.gpuAvgMs, m.gpuMaxMs))
+                Text(String(format: "Mesh.replace avg %.2f ms  max %.2f ms", m.replaceAvgMs, m.replaceMaxMs))
+                Text(String(format: "Metal encode avg %.2f ms  max %.2f ms", m.encodeAvgMs, m.encodeMaxMs))
+                Text(String(format: "GPU shader   avg %.2f ms  max %.2f ms", m.gpuAvgMs, m.gpuMaxMs))
             }
 
             if !snapshot.sections.isEmpty {
@@ -1150,71 +1150,75 @@ final class ImmersiveScene {
     func tick(deltaTime: Float, isPlaying: Bool) {
         let perf = PerfMonitor.shared
         perf.recordFrame(deltaTime: Double(deltaTime))
-        if !loggedFirstTick {
-            loggedFirstTick = true
-            log("Immersive frame loop running (visualizer enabled: \(visualizerAnchor.isEnabled))")
-        }
-        if visualizerAnchor.isEnabled, let visualizer {
-            let levels = AudioReactor.shared.consumeLevels()
-            perf.measure("particles") { visualizer.update(deltaTime: deltaTime, isPlaying: isPlaying, audio: levels) }
-        }
-        time += deltaTime
-        starDome.orientation = simd_quatf(angle: time * 0.008, axis: [0, 1, 0])
-
-        // Levitating 3D vinyl stage animation + silky artwork crossfade
-        if stage.isEnabled {
-            stageContent.position.y = sin(time * 1.1) * 0.018
-            stageScaleSettle += (1.0 - stageScaleSettle) * min(1, deltaTime * 5.0)
-            stageContent.scale = SIMD3(repeating: stageScaleSettle)
-            let targetSlide: Float = isPlaying ? 1.0 : 0.0
-            vinylSlide += (targetSlide - vinylSlide) * min(1, deltaTime * 4.0)
-            vinylRoot.position.x = vinylSlide * 0.44
-            if isPlaying {
-                vinylSpinAngle -= deltaTime * 1.15 // ~33⅓ RPM visual feel
-                vinylRoot.orientation = simd_quatf(angle: vinylSpinAngle, axis: [0, 0, 1])
+        perf.measure("tick total") {
+            if !loggedFirstTick {
+                loggedFirstTick = true
+                log("Immersive frame loop running (visualizer enabled: \(visualizerAnchor.isEnabled))")
             }
-            if var progress = artworkFadeProgress {
-                progress = min(1, progress + deltaTime / Self.artworkFadeDuration)
-                let eased = progress * progress * (3 - 2 * progress)
-                if progress >= 1 {
-                    artworkFadeProgress = nil
-                    if let mats = artworkNext.model?.materials {
-                        artworkPlane.model?.materials = mats
+            if visualizerAnchor.isEnabled, let visualizer {
+                let levels = AudioReactor.shared.consumeLevels()
+                perf.measure("viz handoff") { visualizer.update(deltaTime: deltaTime, isPlaying: isPlaying, audio: levels) }
+            }
+            time += deltaTime
+            if starDome.isEnabled {
+                starDome.orientation = simd_quatf(angle: time * 0.008, axis: [0, 1, 0])
+            }
+
+            // Levitating 3D vinyl stage animation + silky artwork crossfade
+            if stage.isEnabled {
+                stageContent.position.y = sin(time * 1.1) * 0.018
+                stageScaleSettle += (1.0 - stageScaleSettle) * min(1, deltaTime * 5.0)
+                stageContent.scale = SIMD3(repeating: stageScaleSettle)
+                let targetSlide: Float = isPlaying ? 1.0 : 0.0
+                vinylSlide += (targetSlide - vinylSlide) * min(1, deltaTime * 4.0)
+                vinylRoot.position.x = vinylSlide * 0.44
+                if isPlaying {
+                    vinylSpinAngle -= deltaTime * 1.15 // ~33⅓ RPM visual feel
+                    vinylRoot.orientation = simd_quatf(angle: vinylSpinAngle, axis: [0, 0, 1])
+                }
+                if var progress = artworkFadeProgress {
+                    progress = min(1, progress + deltaTime / Self.artworkFadeDuration)
+                    let eased = progress * progress * (3 - 2 * progress)
+                    if progress >= 1 {
+                        artworkFadeProgress = nil
+                        if let mats = artworkNext.model?.materials {
+                            artworkPlane.model?.materials = mats
+                        }
+                        artworkNext.isEnabled = false
+                    } else {
+                        artworkFadeProgress = progress
+                        artworkNext.components.set(OpacityComponent(opacity: eased))
                     }
-                    artworkNext.isEnabled = false
-                } else {
-                    artworkFadeProgress = progress
-                    artworkNext.components.set(OpacityComponent(opacity: eased))
                 }
             }
-        }
 
-        if ringRoot.isEnabled {
-            displayedRingAngle += (ringAngle - displayedRingAngle) * min(1, deltaTime * 4.8)
-            ringRoot.orientation = simd_quatf(angle: displayedRingAngle, axis: [0, 1, 0])
-            if ringIndicator.parent != nil {
-                // Smooth transform pulse instead of 90 Hz OpacityComponent allocations.
-                let pulse = 1.0 + 0.015 * sin(time * 3.0)
-                ringIndicator.scale = SIMD3(repeating: pulse)
+            if ringRoot.isEnabled {
+                displayedRingAngle += (ringAngle - displayedRingAngle) * min(1, deltaTime * 4.8)
+                ringRoot.orientation = simd_quatf(angle: displayedRingAngle, axis: [0, 1, 0])
+                if ringIndicator.parent != nil {
+                    // Smooth transform pulse instead of 90 Hz OpacityComponent allocations.
+                    let pulse = 1.0 + 0.015 * sin(time * 3.0)
+                    ringIndicator.scale = SIMD3(repeating: pulse)
+                }
             }
-        }
 
-        // Smooth 2-sphere GPU opacity crossfade (zero per-frame texture uploads!).
-        if var progress = skyFadeProgress {
-            progress = min(1, progress + deltaTime / Self.skyFadeDuration)
-            let eased = progress * progress * (3 - 2 * progress)
-            if progress >= 1 {
-                skyFadeProgress = nil
-                // Swap spheres: newly faded-in sphere becomes the opaque current sky.
-                let finished = skyNext
-                skyNext = skyCurrent
-                skyCurrent = finished
-                skyCurrent.components.remove(OpacityComponent.self)
-                skyCurrent.scale = .one
-                skyNext.isEnabled = false
-            } else {
-                skyFadeProgress = progress
-                skyNext.components.set(OpacityComponent(opacity: eased))
+            // Smooth 2-sphere GPU opacity crossfade (zero per-frame texture uploads!).
+            if var progress = skyFadeProgress {
+                progress = min(1, progress + deltaTime / Self.skyFadeDuration)
+                let eased = progress * progress * (3 - 2 * progress)
+                if progress >= 1 {
+                    skyFadeProgress = nil
+                    // Swap spheres: newly faded-in sphere becomes the opaque current sky.
+                    let finished = skyNext
+                    skyNext = skyCurrent
+                    skyCurrent = finished
+                    skyCurrent.components.remove(OpacityComponent.self)
+                    skyCurrent.scale = .one
+                    skyNext.isEnabled = false
+                } else {
+                    skyFadeProgress = progress
+                    skyNext.components.set(OpacityComponent(opacity: eased))
+                }
             }
         }
     }
