@@ -229,7 +229,7 @@ struct ArtistView: View {
     }
 
     private func releaseTile(_ item: CoverflowItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .center, spacing: 8) {
             CachedAsyncImage(urlString: item.artworkURL) {
                 RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.white.opacity(0.1))
             }
@@ -244,6 +244,7 @@ struct ArtistView: View {
                 .foregroundStyle(Color.white.opacity(0.66))
                 .lineLimit(1)
         }
+        .multilineTextAlignment(.center)
         .padding(8)
         .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .hoverEffect(.highlight)

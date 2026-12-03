@@ -311,7 +311,7 @@ struct SearchView: View {
     }
 
     private func cardTile(_ item: CoverflowItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .center, spacing: 8) {
             artwork(url: item.artworkURL, cornerRadius: 16)
                 .aspectRatio(1, contentMode: .fit)
             Text(item.title)
@@ -322,6 +322,7 @@ struct SearchView: View {
                 .foregroundStyle(Color.white.opacity(0.66))
                 .lineLimit(2, reservesSpace: true)
         }
+        .multilineTextAlignment(.center)
         .padding(8)
         .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .hoverEffect(.highlight)

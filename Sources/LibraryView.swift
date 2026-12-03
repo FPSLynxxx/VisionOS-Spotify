@@ -277,7 +277,7 @@ struct LibraryView: View {
     /// Tap the tile to open its tracklist; the separate green button plays it directly.
     /// (Two sibling hit targets, no Button nested inside another Button.)
     private func tile(_ item: CoverflowItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .center, spacing: 8) {
             artwork(url: item.artworkURL, systemIcon: nil, cornerRadius: 16)
                 .aspectRatio(1, contentMode: .fit)
             Text(item.title)
@@ -288,6 +288,7 @@ struct LibraryView: View {
                 .foregroundStyle(Color.white.opacity(0.66))
                 .lineLimit(2, reservesSpace: true)
         }
+        .multilineTextAlignment(.center)
         .padding(8)
         .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .hoverEffect(.highlight)

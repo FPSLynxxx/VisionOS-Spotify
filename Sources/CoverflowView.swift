@@ -163,6 +163,16 @@ private struct AppleCoverflowDeck: View, Animatable {
         set { position = newValue }
     }
 
+    private static func cleanSubtitle(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["Album • ", "Single • ", "EP • ", "Album · ", "Single · ", "EP · "] {
+            if trimmed.hasPrefix(prefix) {
+                return String(trimmed.dropFirst(prefix.count))
+            }
+        }
+        return trimmed
+    }
+
     var body: some View {
         ZStack {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
@@ -239,13 +249,15 @@ private struct AppleCoverflowDeck: View, Animatable {
                         .font(.title3.weight(.bold))
                         .foregroundStyle(Color.white)
                         .lineLimit(1)
-                    if !item.subtitle.isEmpty {
-                        Text(item.subtitle)
+                    let artistText = Self.cleanSubtitle(item.subtitle)
+                    if !artistText.isEmpty {
+                        Text(artistText)
                             .font(.headline.weight(.medium))
                             .foregroundStyle(Color.white.opacity(0.72))
                             .lineLimit(1)
                     }
                 }
+                .multilineTextAlignment(.center)
                 .frame(width: 316)
                 .padding(.bottom, 4)
             }

@@ -77,10 +77,21 @@ struct ImmersiveView: View {
                 }
             }
             Attachment(id: "lyrics") {
-                ImmersiveLyricsView(model: model)
+                ImmersiveLyricsView(
+                    hasLyrics: model.playback.hasLyrics,
+                    lines: model.playback.lyricsLines,
+                    activeIndex: model.playback.activeLyricIndex,
+                    onSeek: { model.seekToLyric(index: $0) }
+                )
+                .equatable()
             }
             Attachment(id: "stageTitle") {
-                ImmersiveStageTitleView(model: model)
+                ImmersiveStageTitleView(
+                    title: model.playback.title,
+                    album: model.playback.album,
+                    artist: model.playback.artist
+                )
+                .equatable()
             }
         }
         .gesture(
@@ -242,12 +253,24 @@ struct ImmersiveView: View {
         }
     }
 
+    private static func cleanAlbumSubtitle(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["Album • ", "Single • ", "EP • ", "Album · ", "Single · ", "EP · "] {
+            if trimmed.hasPrefix(prefix) {
+                return String(trimmed.dropFirst(prefix.count))
+            }
+        }
+        return trimmed
+    }
+
     private func currentRingEntries() -> [ImmersiveScene.RingEntry] {
         if model.immersiveRingMode == .playlists {
             return model.cachedCoverflowItems.prefix(Self.ringItemLimit).map { item in
                 ImmersiveScene.RingEntry(
                     key: "playlist::\(item.href)",
                     title: item.title,
+                    subtitle: Self.cleanAlbumSubtitle(item.subtitle),
+                    tertiary: "",
                     artworkURL: item.artworkURL,
                     badge: nil
                 )
@@ -279,6 +302,8 @@ struct ImmersiveView: View {
             ImmersiveScene.RingEntry(
                 key: ringKey(context, track),
                 title: track.title,
+                subtitle: track.album,
+                tertiary: track.artist,
                 artworkURL: track.artworkURL.isEmpty ? context.fallbackArtworkURL : track.artworkURL,
                 // Album rows share the album cover, so number them (aria-rowindex 1 is the header row).
                 badge: track.artworkURL.isEmpty ? String(max(track.rowIndex - 1, 1)) : nil
@@ -287,40 +312,53 @@ struct ImmersiveView: View {
     }
 }
 
-/// Clean transparent Track Title + Artist floating just beneath the giant 3D vinyl stage.
-private struct ImmersiveStageTitleView: View {
-    @ObservedObject var model: SpotifyWebViewModel
+/// Clean transparent centered Song Title / Album / Artist floating just beneath the giant 3D vinyl stage.
+/// Value-driven (`Equatable`) so 1-Hz playback position ticks never re-rasterize the attachment texture.
+private struct ImmersiveStageTitleView: View, Equatable {
+    let title: String
+    let album: String
+    let artist: String
 
     var body: some View {
         VStack(spacing: 4) {
-            if !model.playback.title.isEmpty {
-                Text(model.playback.title)
+            if !title.isEmpty {
+                Text(title)
                     .font(.system(size: 32, weight: .bold))
                     .foregroundStyle(Color.white)
                     .lineLimit(1)
                     .shadow(color: .black.opacity(0.68), radius: 12, y: 3)
-                Text(model.playback.artist)
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.72))
-                    .lineLimit(1)
-                    .shadow(color: .black.opacity(0.6), radius: 10, y: 2)
+                if !album.isEmpty {
+                    Text(album)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.78))
+                        .lineLimit(1)
+                        .shadow(color: .black.opacity(0.6), radius: 10, y: 2)
+                }
+                if !artist.isEmpty {
+                    Text(artist)
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.66))
+                        .lineLimit(1)
+                        .shadow(color: .black.opacity(0.6), radius: 10, y: 2)
+                }
             }
         }
-        .frame(width: 900, height: 90)
+        .multilineTextAlignment(.center)
+        .frame(width: 960, height: 130)
         .background(Color.clear)
     }
 }
 
 /// Large transparent synced lyrics floating directly above the giant 3D vinyl stage.
-private struct ImmersiveLyricsView: View {
-    @ObservedObject var model: SpotifyWebViewModel
+/// Value-driven (`Equatable`) so 1-Hz playback timer updates never trigger 3000×760 texture re-uploads.
+private struct ImmersiveLyricsView: View, Equatable {
+    let hasLyrics: Bool
+    let lines: [String]
+    let activeIndex: Int
+    let onSeek: (Int) -> Void
 
-    private var activeIndex: Int {
-        model.playback.activeLyricIndex
-    }
-
-    private var lines: [String] {
-        model.playback.lyricsLines
+    static func == (lhs: ImmersiveLyricsView, rhs: ImmersiveLyricsView) -> Bool {
+        lhs.hasLyrics == rhs.hasLyrics && lhs.activeIndex == rhs.activeIndex && lhs.lines == rhs.lines
     }
 
     private func lyric(at index: Int) -> String? {
@@ -331,7 +369,7 @@ private struct ImmersiveLyricsView: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            if !model.playback.hasLyrics {
+            if !hasLyrics {
                 EmptyView()
             } else if lines.isEmpty {
                 Text("Loading lyrics…")
@@ -364,7 +402,7 @@ private struct ImmersiveLyricsView: View {
 
                 if let next = lyric(at: currentIdx + 1) {
                     Button {
-                        model.seekToLyric(index: currentIdx + 1)
+                        onSeek(currentIdx + 1)
                     } label: {
                         Text(next)
                             .font(.system(size: 44, weight: .semibold))
@@ -399,11 +437,18 @@ private struct ImmersiveControls: View {
                 Text(model.playback.title.isEmpty ? "Not Playing" : model.playback.title)
                     .font(.title2.weight(.bold))
                     .lineLimit(1)
+                if !model.playback.album.isEmpty {
+                    Text(model.playback.album)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.78))
+                        .lineLimit(1)
+                }
                 Text(model.playback.artist.isEmpty ? "Spotify" : model.playback.artist)
-                    .font(.headline)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
+            .multilineTextAlignment(.center)
 
             // Interactive Scrub Bar + Timestamps
             HStack(spacing: 12) {
@@ -798,9 +843,15 @@ final class ImmersiveScene {
     /// Arc length per card (card plus gap).
     private static let cardPitch: Float = 0.6
 
+    private static let cardMesh = MeshResource.generatePlane(width: cardSize, height: cardSize, cornerRadius: 0.025)
+    private static let cardLabelMesh = MeshResource.generatePlane(width: 0.56, height: 0.15)
+    private static let badgePlateMesh = MeshResource.generatePlane(width: 0.1, height: 0.1, cornerRadius: 0.05)
+
     struct RingEntry: Equatable {
         let key: String
         let title: String
+        let subtitle: String
+        let tertiary: String
         let artworkURL: String
         /// Track number shown on the card when it has no art of its own (album tracklists share one cover).
         let badge: String?
@@ -993,10 +1044,10 @@ final class ImmersiveScene {
         lyricsAnchor.position = [0, eyeHeight + 0.12 + stageSize + 0.16 + lyricsHalfHeight, -ringRadius + 0.12]
         lyricsAnchor.orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
 
-        // Clean transparent title + artist just under the stage sleeve, also distance-compensated.
+        // Clean transparent title + album + artist just under the stage sleeve, also distance-compensated.
         let titleScale: Float = 1.35 * distanceScale
         stageTitleAnchor.scale = SIMD3(repeating: titleScale)
-        stageTitleAnchor.position = [0, eyeHeight + 0.05, -ringRadius + 0.08]
+        stageTitleAnchor.position = [0, eyeHeight + 0.03, -ringRadius + 0.08]
         stageTitleAnchor.orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
     }
 
@@ -1083,7 +1134,9 @@ final class ImmersiveScene {
             displayedRingAngle += (ringAngle - displayedRingAngle) * min(1, deltaTime * 4.8)
             ringRoot.orientation = simd_quatf(angle: displayedRingAngle, axis: [0, 1, 0])
             if ringIndicator.parent != nil {
-                ringIndicator.components.set(OpacityComponent(opacity: 0.55 + 0.35 * sin(time * 3)))
+                // Smooth transform pulse instead of 90 Hz OpacityComponent allocations.
+                let pulse = 1.0 + 0.015 * sin(time * 3.0)
+                ringIndicator.scale = SIMD3(repeating: pulse)
             }
         }
 
@@ -1355,7 +1408,7 @@ final class ImmersiveScene {
 
     private func makeCard(for entry: RingEntry) -> ModelEntity {
         let card = ModelEntity(
-            mesh: .generatePlane(width: Self.cardSize, height: Self.cardSize, cornerRadius: 0.025),
+            mesh: Self.cardMesh,
             materials: [UnlitMaterial(color: UIColor(white: 0.2, alpha: 1))]
         )
         card.name = entry.key
@@ -1363,25 +1416,33 @@ final class ImmersiveScene {
         card.components.set(CollisionComponent(shapes: [.generateBox(width: Self.cardSize, height: Self.cardSize, depth: 0.01)]))
         card.components.set(HoverEffectComponent())
 
-        let labelHeight: Float = 0.05
-        let label = ModelEntity(
-            mesh: .generateText(
-                entry.title,
-                extrusionDepth: 0,
-                font: .systemFont(ofSize: 0.026, weight: .semibold),
-                containerFrame: CGRect(x: -Double(Self.cardSize) / 2, y: 0, width: Double(Self.cardSize), height: Double(labelHeight)),
-                alignment: .center,
-                lineBreakMode: .byTruncatingTail
-            ),
-            materials: [UnlitMaterial(color: .white)]
-        )
-        label.position = [0, -Self.cardSize / 2 - labelHeight - 0.01, 0.002]
-        card.addChild(label)
+        // Lightweight 2-triangle textured label quad (rendered off-thread) instead of heavy 3D font meshes:
+        // Songs show centered Title / Album / Artist; Albums show centered Album / Artist.
+        let labelPlane = ModelEntity(mesh: Self.cardLabelMesh, materials: [])
+        labelPlane.position = [0, -Self.cardSize / 2 - 0.09, 0.002]
+        labelPlane.isEnabled = false
+        card.addChild(labelPlane)
+
+        let line1 = entry.title
+        let line2 = entry.subtitle
+        let line3 = entry.tertiary
+        Task { [weak labelPlane] in
+            let cgImage: CGImage? = await Task.detached(priority: .utility) {
+                Self.renderCardLabelImage(line1: line1, line2: line2, line3: line3)
+            }.value
+            guard let cgImage, let labelPlane,
+                  let tex = try? await TextureResource(image: cgImage, options: .init(semantic: .color, mipmapsMode: .allocateAndGenerateAll)) else { return }
+            var mat = UnlitMaterial()
+            mat.color = .init(tint: .white, texture: .init(tex))
+            mat.blending = .transparent(opacity: 1.0)
+            labelPlane.model?.materials = [mat]
+            labelPlane.isEnabled = true
+        }
 
         if let badge = entry.badge {
             let badgeSize: Float = 0.1
             let plate = ModelEntity(
-                mesh: .generatePlane(width: badgeSize, height: badgeSize, cornerRadius: badgeSize / 2),
+                mesh: Self.badgePlateMesh,
                 materials: [UnlitMaterial(color: UIColor(white: 0.05, alpha: 1))]
             )
             plate.position = [-Self.cardSize / 2 + badgeSize * 0.75, -Self.cardSize / 2 + badgeSize * 0.75, 0.003]
@@ -1410,6 +1471,52 @@ final class ImmersiveScene {
         return card
     }
 
+    private nonisolated static func renderCardLabelImage(line1: String, line2: String, line3: String) -> CGImage? {
+        let width: CGFloat = 512
+        let height: CGFloat = 138
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
+        let image = renderer.image { _ in
+            let style = NSMutableParagraphStyle()
+            style.alignment = .center
+            style.lineBreakMode = .byTruncatingTail
+
+            let shadow = NSShadow()
+            shadow.shadowColor = UIColor.black.withAlphaComponent(0.75)
+            shadow.shadowBlurRadius = 6
+            shadow.shadowOffset = CGSize(width: 0, height: 2)
+
+            var lines: [(text: String, font: UIFont, color: UIColor)] = []
+            if !line1.isEmpty {
+                lines.append((line1, .systemFont(ofSize: 30, weight: .bold), .white))
+            }
+            if !line2.isEmpty {
+                lines.append((line2, .systemFont(ofSize: 23, weight: .semibold), UIColor.white.withAlphaComponent(0.80)))
+            }
+            if !line3.isEmpty {
+                lines.append((line3, .systemFont(ofSize: 21, weight: .medium), UIColor.white.withAlphaComponent(0.66)))
+            }
+
+            let lineHeights: [CGFloat] = lines.map { $0.font.lineHeight + 3 }
+            let totalH = lineHeights.reduce(0, +)
+            var y = max(4, (height - totalH) * 0.5)
+            for (idx, item) in lines.enumerated() {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: item.font,
+                    .foregroundColor: item.color,
+                    .paragraphStyle: style,
+                    .shadow: shadow
+                ]
+                let rect = CGRect(x: 10, y: y, width: width - 20, height: lineHeights[idx])
+                (item.text as NSString).draw(in: rect, withAttributes: attrs)
+                y += lineHeights[idx]
+            }
+        }
+        return image.cgImage
+    }
+
     private func applyTexture(urlString: String, to entity: ModelEntity, cardKey: String) async {
         guard !urlString.isEmpty else { return }
         if let cached = textureCache[urlString] {
@@ -1429,7 +1536,7 @@ final class ImmersiveScene {
                     return UIImage(data: data)?.preparingForDisplay()?.cgImage
                 }.value
                 guard let cgImage = decoded,
-                      let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color)) else { return nil }
+                      let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color, mipmapsMode: .allocateAndGenerateAll)) else { return nil }
                 PerfMonitor.shared.recordAsync("card art load", seconds: CACurrentMediaTime() - started)
                 return texture
             }
@@ -1483,7 +1590,7 @@ final class ImmersiveScene {
         let generation = artworkGeneration
         let started = CACurrentMediaTime()
         Task { [weak self] in
-            guard let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color)),
+            guard let texture = try? await TextureResource(image: cgImage, options: .init(semantic: .color, mipmapsMode: .allocateAndGenerateAll)),
                   let self, generation == self.artworkGeneration else { return }
             PerfMonitor.shared.recordAsync("cover texture", seconds: CACurrentMediaTime() - started)
             // If a previous fade was mid-flight, commit it to artworkPlane first so it never flashes back.

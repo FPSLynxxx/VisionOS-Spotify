@@ -17,6 +17,12 @@ struct CoverflowItem: Identifiable, Equatable, Hashable, Codable {
     let artworkURL: String
     let href: String
     let kind: CoverflowKind
+
+    func withUpgradedArtwork() -> CoverflowItem {
+        let upgraded = SpotifyMediaBridge.upgradeArtworkURL(artworkURL)
+        guard upgraded != artworkURL else { return self }
+        return CoverflowItem(id: id, title: title, subtitle: subtitle, artworkURL: upgraded, href: href, kind: kind)
+    }
 }
 
 /// Accumulates mixes and recently played items across page visits, so Coverflow stays populated
@@ -81,6 +87,13 @@ struct CoverflowLibrary: Codable, Equatable {
         return result
     }
 
+    mutating func upgradeStoredArtworkURLs() {
+        mixes = mixes.map { $0.withUpgradedArtwork() }
+        recents = recents.map { $0.withUpgradedArtwork() }
+        libraryRows = libraryRows.map { $0.withUpgradedArtwork() }
+        others = others.map { $0.withUpgradedArtwork() }
+    }
+
     private static func mixRank(_ item: CoverflowItem) -> Int {
         let title = item.title.lowercased()
         if title.hasPrefix("daily mix"),
@@ -99,6 +112,7 @@ struct SpotifyTrack: Identifiable, Equatable, Hashable {
     let rowIndex: Int
     let title: String
     let artist: String
+    var album: String = ""
     let duration: String
     let artworkURL: String
     var isLiked: Bool = false
@@ -158,6 +172,8 @@ struct SpotifyPlaybackState: Equatable {
     var isLoggedIn: Bool = true
     /// Current in-page route, e.g. "/playlist/37i9dQ…".
     var pagePath: String = ""
+    /// High-res hero cover artwork scraped from the current album/playlist page header.
+    var pageArtworkURL: String = ""
     /// Route of what's playing: the "Playing from" playlist/album/collection, else the song's album.
     var contextPath: String = ""
     /// True when `contextPath` is only the song's album (Now Playing view closed), not the real context.
@@ -188,6 +204,22 @@ struct SpotifyPlaybackState: Equatable {
 @MainActor
 final class SpotifyMediaBridge {
     static let messageHandlerName = "spotifyNowPlaying"
+
+    /// Upgrades Spotify CDN thumbnail URLs (60px / 64px / 160px / 300px) to 640px HD variants.
+    static func upgradeArtworkURL(_ url: String) -> String {
+        guard !url.isEmpty else { return url }
+        var out = url
+            .replacingOccurrences(of: "ab67616d00004851", with: "ab67616d0000b273")
+            .replacingOccurrences(of: "ab67616d00001e02", with: "ab67616d0000b273")
+            .replacingOccurrences(of: "ab6761610000f178", with: "ab6761610000e5eb")
+            .replacingOccurrences(of: "ab67616100005174", with: "ab6761610000e5eb")
+            .replacingOccurrences(of: "mosaic.scdn.co/60/", with: "mosaic.scdn.co/640/")
+            .replacingOccurrences(of: "mosaic.scdn.co/300/", with: "mosaic.scdn.co/640/")
+        if (out.contains("dailymix-images.scdn.co") || out.contains("seed-mix-image.spotifycdn.com")) && out.hasSuffix("/small") {
+            out = String(out.dropLast(6)) + "/large"
+        }
+        return out
+    }
 
     private weak var webView: WKWebView?
     private var lastArtworkURL: String?
@@ -497,7 +529,7 @@ final class SpotifyMediaBridge {
         let artist = (dict["artist"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let album = (dict["album"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let contextName = (dict["contextName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let artworkURL = (dict["artworkURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let artworkURL = Self.upgradeArtworkURL((dict["artworkURL"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
         let isPlaying = (dict["isPlaying"] as? Bool) ?? false
         let isShuffled = (dict["isShuffled"] as? Bool) ?? false
         let repeatMode = (dict["repeatMode"] as? String) ?? "off"
@@ -514,7 +546,14 @@ final class SpotifyMediaBridge {
             }
             let subtitle = (item["subtitle"] as? String) ?? ""
             let kind = CoverflowKind(rawValue: (item["kind"] as? String) ?? "") ?? .other
-            return CoverflowItem(id: href, title: title, subtitle: subtitle, artworkURL: artworkURL, href: href, kind: kind)
+            return CoverflowItem(
+                id: href,
+                title: title,
+                subtitle: subtitle,
+                artworkURL: Self.upgradeArtworkURL(artworkURL),
+                href: href,
+                kind: kind
+            )
         }
         let positionText = (dict["positionText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
         let durationText = (dict["durationText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0:00"
@@ -523,6 +562,7 @@ final class SpotifyMediaBridge {
         let userName = (dict["userName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isLoggedIn = (dict["isLoggedIn"] as? Bool) ?? true
         let pagePath = (dict["pagePath"] as? String) ?? ""
+        let pageArtworkURL = Self.upgradeArtworkURL((dict["pageArtworkURL"] as? String) ?? "")
         let contextPath = (dict["contextPath"] as? String) ?? ""
         let contextIsGuess = (dict["contextIsGuess"] as? Bool) ?? true
         let tracks: [SpotifyTrack] = ((dict["tracks"] as? [[String: Any]]) ?? []).compactMap { row in
@@ -532,8 +572,9 @@ final class SpotifyMediaBridge {
                 rowIndex: rowIndex,
                 title: title,
                 artist: (row["artist"] as? String) ?? "",
+                album: (row["album"] as? String) ?? "",
                 duration: (row["duration"] as? String) ?? "",
-                artworkURL: (row["artworkURL"] as? String) ?? "",
+                artworkURL: Self.upgradeArtworkURL((row["artworkURL"] as? String) ?? ""),
                 isLiked: (row["isLiked"] as? Bool) ?? false,
                 artistHref: (row["artistHref"] as? String) ?? ""
             )
@@ -666,6 +707,7 @@ final class SpotifyMediaBridge {
             userName: userName,
             isLoggedIn: isLoggedIn,
             pagePath: pagePath,
+            pageArtworkURL: pageArtworkURL,
             contextPath: contextPath,
             contextIsGuess: contextIsGuess,
             tracks: tracks,
@@ -854,10 +896,18 @@ final class SpotifyMediaBridge {
 
         function upgradeArtworkURL(url) {
             if (!url) return '';
-            // Spotify CDN: 00004851 (64px) and 00001e02 (300px) -> 0000b273 (640px HD).
-            return url
+            // Upgrade Spotify CDN thumbnails (60/64/160/300px) to crisp 640px HD covers.
+            let out = url
                 .replace('ab67616d00004851', 'ab67616d0000b273')
-                .replace('ab67616d00001e02', 'ab67616d0000b273');
+                .replace('ab67616d00001e02', 'ab67616d0000b273')
+                .replace('ab6761610000f178', 'ab6761610000e5eb')
+                .replace('ab67616100005174', 'ab6761610000e5eb')
+                .replace('mosaic.scdn.co/60/', 'mosaic.scdn.co/640/')
+                .replace('mosaic.scdn.co/300/', 'mosaic.scdn.co/640/');
+            if (/dailymix-images\\.scdn\\.co|seed-mix-image\\.spotifycdn\\.com/i.test(out)) {
+                out = out.replace(/\\/small$/i, '/large');
+            }
+            return out;
         }
 
         function isValidArtworkURL(url) {
@@ -880,8 +930,20 @@ final class SpotifyMediaBridge {
             if (!img) return '';
             const srcset = img.getAttribute('srcset');
             if (srcset) {
-                const candidates = srcset.split(',').map(s => s.trim().split(/\\s+/)[0]).filter(u => isValidArtworkURL(u));
-                if (candidates.length) return upgradeArtworkURL(candidates[candidates.length - 1]);
+                let bestUrl = '';
+                let bestW = -1;
+                for (const entry of srcset.split(',')) {
+                    const parts = entry.trim().split(/\\s+/);
+                    const u = parts[0] || '';
+                    if (!isValidArtworkURL(u)) continue;
+                    const wMatch = (parts[1] || '').match(/^(\\d+)/);
+                    const w = wMatch ? parseInt(wMatch[1], 10) : 0;
+                    if (w >= bestW) {
+                        bestW = w;
+                        bestUrl = u;
+                    }
+                }
+                if (bestUrl) return upgradeArtworkURL(bestUrl);
             }
             const src = img.getAttribute('src') || '';
             return isValidArtworkURL(src) ? upgradeArtworkURL(src) : '';
@@ -890,6 +952,8 @@ final class SpotifyMediaBridge {
         function readTrackRows(path) {
             if (!TRACKLIST_PATH.test(path)) return [];
             const cache = (window.__visionTrackCache[path] = window.__visionTrackCache[path] || {});
+            const pageH1 = path.startsWith('/album/') ? document.querySelector('main h1, [data-testid="entityTitle"] h1, h1') : null;
+            const pageAlbumTitle = pageH1 ? pageH1.textContent.trim() : '';
             document.querySelectorAll('[data-testid="tracklist-row"]').forEach(row => {
                 const holder = row.closest('[aria-rowindex]');
                 const rowIndex = holder ? parseInt(holder.getAttribute('aria-rowindex'), 10) : NaN;
@@ -903,19 +967,25 @@ final class SpotifyMediaBridge {
                 const artistLinks = Array.from(row.querySelectorAll('a[href^="/artist/"]'));
                 const artists = artistLinks.map(a => a.textContent.trim()).filter(Boolean);
                 const artistHref = artistLinks.length ? (artistLinks[0].getAttribute('href') || '') : '';
+                const albumLink = row.querySelector('a[href^="/album/"]');
+                const prev = cache[rowIndex];
+                const album = (albumLink && albumLink.textContent ? albumLink.textContent.trim() : '')
+                    || pageAlbumTitle
+                    || (prev && prev.album)
+                    || '';
                 let duration = '';
                 row.querySelectorAll('div, span').forEach(el => {
                     const t = (el.textContent || '').trim();
                     if (el.children.length === 0 && /^\\d{1,2}:\\d{2}$/.test(t)) duration = t;
                 });
                 const img = findCoverImg(row);
-                const prev = cache[rowIndex];
                 const artworkURL = bestImgSrc(img) || (prev && prev.artworkURL) || '';
                 const rowLikeBtn = row.querySelector('button[data-testid="add-button"]');
                 const isLiked = !!(rowLikeBtn && rowLikeBtn.getAttribute('aria-checked') === 'true');
                 cache[rowIndex] = {
                     rowIndex, title,
                     artist: Array.from(new Set(artists)).join(', '),
+                    album,
                     duration,
                     artworkURL,
                     isLiked,
@@ -1589,7 +1659,18 @@ final class SpotifyMediaBridge {
             let artworkURL = '';
 
             if (ms && ms.artwork && ms.artwork.length > 0) {
-                artworkURL = upgradeArtworkURL(ms.artwork[ms.artwork.length - 1].src || '');
+                let bestSrc = '';
+                let bestSize = -1;
+                for (const entry of ms.artwork) {
+                    if (!entry || !isValidArtworkURL(entry.src || '')) continue;
+                    const m = (entry.sizes || '').match(/(\\d+)x(\\d+)/i);
+                    const sz = m ? parseInt(m[1], 10) : 0;
+                    if (sz >= bestSize) {
+                        bestSize = sz;
+                        bestSrc = entry.src;
+                    }
+                }
+                artworkURL = upgradeArtworkURL(bestSrc || ms.artwork[ms.artwork.length - 1].src || '');
             }
 
             if (!title) {
@@ -1744,6 +1825,11 @@ final class SpotifyMediaBridge {
             const userName = ((userWidget && userWidget.getAttribute('aria-label')) || (madeForShelf ? madeForShelf[1] : '')).trim();
             const isLoggedIn = !document.querySelector('[data-testid="login-button"]');
             const pagePath = window.location.pathname;
+            let pageArtworkURL = '';
+            if (TRACKLIST_PATH.test(pagePath)) {
+                const heroContainer = document.querySelector('[data-testid="album-page"], [data-testid="playlist-page"], main');
+                pageArtworkURL = bestImgSrc(findCoverImg(heroContainer));
+            }
             const tracks = readTrackRows(pagePath);
             const searchResults = readSearchResults(pagePath);
             const queueTracks = readQueueTracks(pagePath);
@@ -1754,7 +1840,7 @@ final class SpotifyMediaBridge {
                 isPlaying, isShuffled, repeatMode, isLiked,
                 hasLyrics, lyricsLines, activeLyricIndex, coverflowItems,
                 positionText, durationText, positionSeconds: posSec, durationSeconds: durSec, progress, volume,
-                userName, isLoggedIn, pagePath, tracks, isCollectingTracks, searchResults,
+                userName, isLoggedIn, pagePath, pageArtworkURL, tracks, isCollectingTracks, searchResults,
                 queueTracks, artistPage, connectDevices: cachedConnectDevices, isPlayerReady
             };
             const serialized = JSON.stringify(payload);

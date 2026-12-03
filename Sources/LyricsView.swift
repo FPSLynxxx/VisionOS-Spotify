@@ -34,26 +34,26 @@ struct LyricsView: View {
                 }
                 .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(spacing: 4) {
                     Text(model.playback.title.isEmpty ? "Not Playing" : model.playback.title)
                         .font(.title2.weight(.bold))
                         .foregroundStyle(.white)
                         .lineLimit(2)
 
-                    Text(model.playback.artist.isEmpty ? "Spotify" : model.playback.artist)
-                        .font(.headline)
-                        .foregroundStyle(Color.white.opacity(0.72))
-                        .lineLimit(1)
-
-                    if !model.playback.contextName.isEmpty {
-                        Text(model.playback.contextName)
-                            .font(.subheadline)
-                            .foregroundStyle(Color.white.opacity(0.55))
+                    if !model.playback.album.isEmpty {
+                        Text(model.playback.album)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.white.opacity(0.76))
                             .lineLimit(1)
-                            .padding(.top, 2)
                     }
+
+                    Text(model.playback.artist.isEmpty ? "Spotify" : model.playback.artist)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.white.opacity(0.64))
+                        .lineLimit(1)
                 }
-                .frame(width: 310, alignment: .leading)
+                .multilineTextAlignment(.center)
+                .frame(width: 310)
 
                 HStack(spacing: 10) {
                     Button {

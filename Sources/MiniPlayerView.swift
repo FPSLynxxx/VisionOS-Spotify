@@ -192,6 +192,19 @@ struct MiniPlayerView: View {
                 Spacer()
 
                 Button {
+                    model.toggleLike()
+                } label: {
+                    Image(systemName: model.playback.isLiked ? "checkmark.circle.fill" : "plus.circle")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(model.playback.isLiked ? spotifyGreen : Color.white.opacity(0.88))
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+                .help(model.playback.isLiked ? "Remove from Liked Songs" : "Add to Liked Songs")
+
+                Button {
                     model.toggleFrameless()
                 } label: {
                     Image(systemName: model.isFrameless ? "rectangle.dashed" : "rectangle.inset.filled")
@@ -246,50 +259,27 @@ struct MiniPlayerView: View {
             }
             .shadow(color: .black.opacity(0.28), radius: 16, y: 8)
 
-            // Track Title, Artist, and 44pt Eye-Tracking Action Buttons
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(model.playback.title.isEmpty ? "Not Playing" : model.playback.title)
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+            // Centered Song Title / Album / Artist under album cover
+            VStack(spacing: 3) {
+                Text(model.playback.title.isEmpty ? "Not Playing" : model.playback.title)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
 
-                    Text(model.playback.artist.isEmpty ? "Spotify" : model.playback.artist)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.72))
+                if !model.playback.album.isEmpty {
+                    Text(model.playback.album)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.76))
                         .lineLimit(1)
                 }
 
-                Spacer(minLength: 4)
-
-                HStack(spacing: 4) {
-                    Button {
-                        closeOrExpand()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .help("Exit Mini Player")
-
-                    Button {
-                        model.toggleLike()
-                    } label: {
-                        Image(systemName: model.playback.isLiked ? "checkmark.circle.fill" : "plus.circle")
-                            .font(.system(size: 22, weight: .medium))
-                            .foregroundStyle(model.playback.isLiked ? spotifyGreen : Color.white.opacity(0.9))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .hoverEffect(.highlight)
-                    .help(model.playback.isLiked ? "Remove from Liked Songs" : "Add to Liked Songs")
-                }
+                Text(model.playback.artist.isEmpty ? "Spotify" : model.playback.artist)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.64))
+                    .lineLimit(1)
             }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
         }
         .padding(20)
         .frame(width: 360)

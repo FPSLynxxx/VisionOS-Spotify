@@ -620,7 +620,8 @@ final class SpotifyWebViewModel: ObservableObject {
         self.isFrameless = UserDefaults.standard.bool(forKey: DefaultsKey.frameless)
 
         if let data = UserDefaults.standard.data(forKey: DefaultsKey.coverflowLibrary),
-           let stored = try? JSONDecoder().decode(CoverflowLibrary.self, from: data) {
+           var stored = try? JSONDecoder().decode(CoverflowLibrary.self, from: data) {
+            stored.upgradeStoredArtworkURLs()
             coverflowLibrary = stored
             cachedCoverflowItems = stored.items
         }
@@ -1144,11 +1145,13 @@ final class SpotifyWebViewModel: ObservableObject {
         }
 
         if !availableTracks.isEmpty {
+            let pageHeroArt = (state.pagePath == path && !state.pageArtworkURL.isEmpty) ? state.pageArtworkURL : ""
             let contextArtwork = cachedCoverflowItems.first { $0.href == path }?.artworkURL ?? ""
+            let bestFallback = !pageHeroArt.isEmpty ? pageHeroArt : (!contextArtwork.isEmpty ? contextArtwork : state.artworkURL)
             let context = RingContext(
                 path: path,
                 tracks: availableTracks,
-                fallbackArtworkURL: contextArtwork.isEmpty ? state.artworkURL : contextArtwork
+                fallbackArtworkURL: SpotifyMediaBridge.upgradeArtworkURL(bestFallback)
             )
             if context != ringContext { ringContext = context }
 
