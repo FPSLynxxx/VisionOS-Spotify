@@ -364,18 +364,22 @@ final class SpotifyWebViewModel: ObservableObject {
             return
         }
 
-        configureAudioSession(force: sleepDuration > 5.0)
-        applyAudioSpatialMode(force: sleepDuration > 5.0)
+        // 1. Restore window visibility, immersive flag, and geometry IMMEDIATELY on frame 0 (0 ms delay!)
+        //    so returning from OS sleep snaps the window back instantaneously.
+        reconcileImmersiveStateOnWake()
+        reconcileMainWindowVisibilityAndGeometry(force: false, refreshGlass: sleepDuration > 3.0)
 
-        // Rescue stuck `isImmersiveOpen` (visionOS can dismiss ImmersiveSpace during sleep without firing onDisappear,
-        // which would otherwise leave ContentView stuck rendering EmptyView() — an invisible window).
+        // 2. Defer AVAudioSession XPC negotiation & WebView health probe slightly so the first visible
+        //    wake frame renders immediately without blocking on mediaserverd.
         wakeVerifyTask?.cancel()
         wakeVerifyTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
+            try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled, let self else { return }
 
-            self.reconcileImmersiveStateOnWake()
-            self.reconcileMainWindowVisibilityAndGeometry()
+            if sleepDuration > 5.0 {
+                self.configureAudioSession(force: true)
+                self.applyAudioSpatialMode(force: true)
+            }
 
             if self.isOffline {
                 self.needsWakeRecoveryWhenOnline = true
@@ -402,14 +406,15 @@ final class SpotifyWebViewModel: ObservableObject {
 
     /// Ensures the main window is visible and matches `isMiniPlayer` geometry if visionOS reset/corrupted it on wake,
     /// without nudging windows whose size is already close to expected.
-    func reconcileMainWindowVisibilityAndGeometry(force: Bool = false) {
-        glassRefreshGeneration &+= 1
+    func reconcileMainWindowVisibilityAndGeometry(force: Bool = false, refreshGlass: Bool = false) {
+        if refreshGlass {
+            glassRefreshGeneration &+= 1
+        }
         guard let scene = mainWindowScene ?? webView?.window?.windowScene else { return }
         for window in scene.windows {
             if window.isHidden { window.isHidden = false }
             if window.alpha < 0.99 { window.alpha = 1.0 }
             window.rootViewController?.view.setNeedsLayout()
-            window.rootViewController?.view.layoutIfNeeded()
         }
         let current = scene.coordinateSpace.bounds.size
         let drifted: Bool
@@ -539,7 +544,7 @@ final class SpotifyWebViewModel: ObservableObject {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(220))
             guard let self else { return }
-            self.reconcileMainWindowVisibilityAndGeometry(force: false)
+            self.reconcileMainWindowVisibilityAndGeometry(force: false, refreshGlass: false)
         }
     }
 
