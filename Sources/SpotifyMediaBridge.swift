@@ -245,8 +245,10 @@ final class SpotifyMediaBridge {
     }
 
     /// Open a route and start playing it (optionally shuffled) with the page's own Play button.
-    func playContext(path: String, shuffle: Bool) {
-        callPageHelper("__visionPlayContext", arguments: [path, shuffle])
+    /// When `collectTracks` is true (e.g. swapping albums/playlists in Immersive mode), immediately
+    /// scrolls and collects the full virtualized tracklist right after starting playback.
+    func playContext(path: String, shuffle: Bool, collectTracks: Bool = false) {
+        callPageHelper("__visionPlayContext", arguments: [path, shuffle, collectTracks])
     }
 
     /// Play one tracklist row of a route.
@@ -875,7 +877,10 @@ final class SpotifyMediaBridge {
                 const holder = row.closest('[aria-rowindex]');
                 const rowIndex = holder ? parseInt(holder.getAttribute('aria-rowindex'), 10) : NaN;
                 if (isNaN(rowIndex)) return;
-                const titleEl = row.querySelector('[data-testid="internal-track-link"] div') || row.querySelector('[data-testid="internal-track-link"]');
+                const titleEl = row.querySelector('[data-testid="internal-track-link"] div')
+                    || row.querySelector('[data-testid="internal-track-link"]')
+                    || row.querySelector('a[href^="/track/"] div')
+                    || row.querySelector('a[href^="/track/"]');
                 const title = titleEl ? titleEl.textContent.trim() : '';
                 if (!title) return;
                 const artistLinks = Array.from(row.querySelectorAll('a[href^="/artist/"]'));
@@ -902,14 +907,29 @@ final class SpotifyMediaBridge {
         }
 
         function scrollerFor(el) {
-            const osViewport = document.querySelector('.Root__main-view [data-overlayscrollbars-viewport]')
-                || document.querySelector('.main-view-container__scroll-node > [data-overlayscrollbars-viewport]');
-            if (osViewport && osViewport.scrollHeight > osViewport.clientHeight + 4) return osViewport;
+            const viewports = Array.from(document.querySelectorAll('.Root__main-view [data-overlayscrollbars-viewport], .main-view-container__scroll-node > [data-overlayscrollbars-viewport]'));
+            let best = null;
+            let bestRange = 0;
+            for (const vp of viewports) {
+                const range = vp.scrollHeight - vp.clientHeight;
+                if (range > 4 && (!el || vp.contains(el)) && range > bestRange) {
+                    best = vp;
+                    bestRange = range;
+                }
+            }
+            if (best) return best;
             for (let node = el; node && node !== document.body; node = node.parentElement) {
                 const oy = getComputedStyle(node).overflowY;
                 if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && node.scrollHeight > node.clientHeight + 4) return node;
             }
-            return osViewport || null;
+            for (const vp of viewports) {
+                const range = vp.scrollHeight - vp.clientHeight;
+                if (range > bestRange) {
+                    best = vp;
+                    bestRange = range;
+                }
+            }
+            return best || viewports[0] || null;
         }
 
         function visionNavigate(path) {
@@ -1086,11 +1106,15 @@ final class SpotifyMediaBridge {
         window.__visionCollectTracks = async function(path) {
             const token = ++collectToken;
             isCollectingTracks = true;
+            scheduleRead();
             try {
                 visionNavigate(path);
                 const firstRow = await waitFor(() => window.location.pathname === path && document.querySelector('[data-testid="tracklist-row"]'), 10000);
                 if (!firstRow || token !== collectToken) return;
-                const scroller = scrollerFor(firstRow);
+                // Wait briefly for Spotify's virtualized list height & rows to settle after SPA navigation.
+                await new Promise(r => setTimeout(r, 260));
+                if (token !== collectToken || window.location.pathname !== path) return;
+                let scroller = scrollerFor(firstRow);
                 if (scroller) scroller.scrollTop = 0;
                 await new Promise(r => setTimeout(r, 120));
                 readTrackRows(path);
@@ -1100,12 +1124,16 @@ final class SpotifyMediaBridge {
                 let lastCount = 0;
                 for (let step = 0; step < 240 && idle < 8; step++) {
                     if (token !== collectToken || window.location.pathname !== path) return;
-                    // Step by 60% of viewport height (min 260px) so virtualized overscan never skips rows.
-                    const delta = Math.max(260, Math.round(scroller.clientHeight * 0.6));
+                    if (scroller.scrollHeight <= scroller.clientHeight + 4) {
+                        const refreshed = scrollerFor(document.querySelector('[data-testid="tracklist-row"]') || firstRow);
+                        if (refreshed) scroller = refreshed;
+                    }
+                    // Step by 55% of viewport height (min 240px) so virtualized overscan never skips rows.
+                    const delta = Math.max(240, Math.round((scroller.clientHeight || 600) * 0.55));
                     scroller.scrollTop += delta;
-                    await new Promise(r => setTimeout(r, 190));
+                    await new Promise(r => setTimeout(r, 200));
                     const count = readTrackRows(path).length;
-                    if (count > lastCount && step % 3 === 0) scheduleRead();
+                    if (count > lastCount && step % 2 === 0) scheduleRead();
                     idle = count === lastCount ? idle + 1 : 0;
                     lastCount = count;
                     if (count >= 1000) break;
@@ -1121,17 +1149,30 @@ final class SpotifyMediaBridge {
             }
         };
 
-        window.__visionPlayContext = async function(path, shuffle) {
+        window.__visionPlayContext = async function(path, shuffle, collectTracks) {
+            if (collectTracks) {
+                isCollectingTracks = true;
+                scheduleRead();
+            }
             visionNavigate(path);
             const playButton = await waitFor(() => window.location.pathname === path
                 && document.querySelector('[data-testid="action-bar-row"] [data-testid="play-button"]'), 10000);
-            if (!playButton) return;
+            if (!playButton) {
+                if (collectTracks) {
+                    isCollectingTracks = false;
+                    scheduleRead();
+                }
+                return;
+            }
             const shuffleButton = document.querySelector('footer[data-testid="now-playing-bar"] button[data-testid="control-button-shuffle"], button[data-testid="control-button-shuffle"]');
             if (shuffleButton && (shuffleButton.getAttribute('aria-checked') === 'true') !== shuffle) {
                 pageClick(shuffleButton);
             }
             const label = (playButton.getAttribute('aria-label') || '').toLowerCase();
             if (!label.includes('pause')) pageClick(playButton);
+            if (collectTracks && window.__visionCollectTracks) {
+                await window.__visionCollectTracks(path);
+            }
         };
 
         window.__visionPlayRow = async function(path, rowIndex) {
@@ -1246,7 +1287,10 @@ final class SpotifyMediaBridge {
                 const rowIndex = holder ? parseInt(holder.getAttribute('aria-rowindex'), 10) : (idx + 1);
                 if (isNaN(rowIndex) || seen.has(rowIndex)) return;
                 seen.add(rowIndex);
-                const titleEl = row.querySelector('[data-testid="internal-track-link"] div') || row.querySelector('[data-testid="internal-track-link"]');
+                const titleEl = row.querySelector('[data-testid="internal-track-link"] div')
+                    || row.querySelector('[data-testid="internal-track-link"]')
+                    || row.querySelector('a[href^="/track/"] div')
+                    || row.querySelector('a[href^="/track/"]');
                 const title = titleEl ? titleEl.textContent.trim() : '';
                 if (!title) return;
                 const artistLinks = Array.from(row.querySelectorAll('a[href^="/artist/"]'));
@@ -1291,7 +1335,10 @@ final class SpotifyMediaBridge {
                 const rowIndex = holder ? parseInt(holder.getAttribute('aria-rowindex'), 10) : (idx + 1);
                 if (isNaN(rowIndex) || seenRows.has(rowIndex)) return;
                 seenRows.add(rowIndex);
-                const titleEl = row.querySelector('[data-testid="internal-track-link"] div') || row.querySelector('[data-testid="internal-track-link"]');
+                const titleEl = row.querySelector('[data-testid="internal-track-link"] div')
+                    || row.querySelector('[data-testid="internal-track-link"]')
+                    || row.querySelector('a[href^="/track/"] div')
+                    || row.querySelector('a[href^="/track/"]');
                 const title = titleEl ? titleEl.textContent.trim() : '';
                 if (!title) return;
                 let duration = '';
@@ -1424,7 +1471,10 @@ final class SpotifyMediaBridge {
                 const rowIndex = holder ? parseInt(holder.getAttribute('aria-rowindex'), 10) : (idx + 1);
                 if (isNaN(rowIndex) || seenRows.has(rowIndex)) return;
                 seenRows.add(rowIndex);
-                const titleEl = row.querySelector('[data-testid="internal-track-link"] div') || row.querySelector('[data-testid="internal-track-link"]');
+                const titleEl = row.querySelector('[data-testid="internal-track-link"] div')
+                    || row.querySelector('[data-testid="internal-track-link"]')
+                    || row.querySelector('a[href^="/track/"] div')
+                    || row.querySelector('a[href^="/track/"]');
                 const title = titleEl ? titleEl.textContent.trim() : '';
                 if (!title) return;
                 const artistLinks = Array.from(row.querySelectorAll('a[href^="/artist/"]'));

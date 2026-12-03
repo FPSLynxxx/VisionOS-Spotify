@@ -164,9 +164,7 @@ struct ImmersiveView: View {
         .onDisappear {
             model.isImmersiveOpen = false
             if model.immersiveLiveAudio {
-                AudioReactor.shared.stop()
-                model.immersiveLiveAudio = false
-                model.applyAudioSpatialMode()
+                model.stopImmersiveLiveAudioPreservingPlayback()
             }
             PerfMonitor.shared.isExportEnabled = false
             PerfMonitor.shared.stopMainThreadWatchdog()
@@ -324,34 +322,34 @@ private struct ImmersiveLyricsView: View {
     }
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 18) {
             if !model.playback.hasLyrics {
                 EmptyView()
             } else if lines.isEmpty {
                 Text("Loading lyrics…")
-                    .font(.system(size: 32, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.62))
-                    .shadow(color: .black.opacity(0.6), radius: 12, y: 3)
+                    .font(.system(size: 46, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.68))
+                    .shadow(color: .black.opacity(0.65), radius: 14, y: 3)
             } else {
                 let currentIdx = activeIndex >= 0 ? activeIndex : 0
                 if let prev = lyric(at: currentIdx - 1) {
                     Text(prev)
-                        .font(.system(size: 28, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.36))
+                        .font(.system(size: 38, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.38))
                         .multilineTextAlignment(.center)
                         .lineLimit(1)
-                        .shadow(color: .black.opacity(0.55), radius: 10, y: 2)
+                        .shadow(color: .black.opacity(0.58), radius: 12, y: 2)
                         .transition(.opacity)
                 }
 
                 if let current = lyric(at: currentIdx) {
                     Text(current)
-                        .font(.system(size: 54, weight: .bold))
+                        .font(.system(size: 76, weight: .bold))
                         .foregroundStyle(Color.white)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .minimumScaleFactor(0.75)
-                        .shadow(color: .black.opacity(0.72), radius: 16, y: 4)
+                        .shadow(color: .black.opacity(0.78), radius: 18, y: 5)
                         .id("active-\(currentIdx)")
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
@@ -361,19 +359,19 @@ private struct ImmersiveLyricsView: View {
                         model.seekToLyric(index: currentIdx + 1)
                     } label: {
                         Text(next)
-                            .font(.system(size: 32, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.56))
+                            .font(.system(size: 44, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.58))
                             .multilineTextAlignment(.center)
                             .lineLimit(1)
-                            .shadow(color: .black.opacity(0.55), radius: 10, y: 2)
+                            .shadow(color: .black.opacity(0.58), radius: 12, y: 2)
                     }
                     .buttonStyle(.plain)
                     .transition(.opacity)
                 }
             }
         }
-        .padding(.horizontal, 24)
-        .frame(width: 1180, height: 260, alignment: .bottom)
+        .padding(.horizontal, 28)
+        .frame(width: 1500, height: 380, alignment: .bottom)
         .background(Color.clear)
         .animation(.easeInOut(duration: 0.35), value: activeIndex)
     }
@@ -975,12 +973,20 @@ final class ImmersiveScene {
         stage.scale = SIMD3(repeating: stageSize / 1.3)
         stage.position = [0, eyeHeight + 0.12 + stageSize / 2, -ringRadius]
 
-        // Large transparent lyrics float directly above the stage cover, centered and facing the user.
-        lyricsAnchor.position = [0, eyeHeight + 0.12 + stageSize + 0.24, -ringRadius + 0.08]
+        // Large transparent lyrics float directly above the stage cover, scaled proportionally with
+        // viewing distance (`ringRadius`) so text stays concert-sized (~3° angular height) on both small
+        // albums (2.6m) and 60-song playlists (5.7m).
+        let distanceScale = ringRadius / Self.minRingRadius
+        let lyricsScale: Float = 2.25 * distanceScale
+        let lyricsHalfHeight: Float = (380.0 / 1360.0) * 0.5 * lyricsScale
+        lyricsAnchor.scale = SIMD3(repeating: lyricsScale)
+        lyricsAnchor.position = [0, eyeHeight + 0.12 + stageSize + 0.16 + lyricsHalfHeight, -ringRadius + 0.12]
         lyricsAnchor.orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
 
-        // Clean transparent title + artist just under the stage sleeve.
-        stageTitleAnchor.position = [0, eyeHeight + 0.06, -ringRadius + 0.06]
+        // Clean transparent title + artist just under the stage sleeve, also distance-compensated.
+        let titleScale: Float = 1.35 * distanceScale
+        stageTitleAnchor.scale = SIMD3(repeating: titleScale)
+        stageTitleAnchor.position = [0, eyeHeight + 0.05, -ringRadius + 0.08]
         stageTitleAnchor.orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
     }
 

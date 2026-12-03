@@ -160,6 +160,10 @@ final class SpotifyWebViewModel: ObservableObject {
     }
     /// Context whose tracklist the hidden page was last sent to collect (avoids repeat navigation).
     private var ringCollectRequested: String?
+    /// Contexts that have completed a full scroll-and-collect pass this session.
+    private var ringCollectedPaths: Set<String> = []
+    /// Target path explicitly chosen by the user while Immersive mode is open.
+    private var activeImmersiveTargetPath: String?
     @Published var immersiveShowsRing = UserDefaults.standard.object(forKey: DefaultsKey.immersiveRing) as? Bool ?? true {
         didSet { UserDefaults.standard.set(immersiveShowsRing, forKey: DefaultsKey.immersiveRing) }
     }
@@ -188,16 +192,42 @@ final class SpotifyWebViewModel: ObservableObject {
     @Published var sleepTimerRemainingMinutes: Int?
 
     func toggleImmersiveLiveAudio() {
+        let shouldResume = isPlaying
         if immersiveLiveAudio {
-            AudioReactor.shared.stop()
-            immersiveLiveAudio = false
-            applyAudioSpatialMode()
+            stopImmersiveLiveAudioPreservingPlayback()
         } else {
             Task { @MainActor in
                 let started = await AudioReactor.shared.start()
                 self.immersiveLiveAudio = started
                 if !started {
                     self.applyAudioSpatialMode()
+                }
+                // Changing AVAudioSession category (.playback -> .playAndRecord) causes WebKit to pause
+                // HTML5 audio; automatically resume playback if music was playing before the toggle.
+                if shouldResume {
+                    self.resumeAfterAudioSessionChange()
+                }
+            }
+        }
+    }
+
+    func stopImmersiveLiveAudioPreservingPlayback() {
+        let shouldResume = isPlaying
+        AudioReactor.shared.stop()
+        immersiveLiveAudio = false
+        applyAudioSpatialMode()
+        if shouldResume {
+            resumeAfterAudioSessionChange()
+        }
+    }
+
+    private func resumeAfterAudioSessionChange() {
+        Task { @MainActor [weak self] in
+            for delayMs in [250, 750] {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard let self else { return }
+                if !self.isPlaying {
+                    self.mediaBridge.play()
                 }
             }
         }
@@ -915,7 +945,13 @@ final class SpotifyWebViewModel: ObservableObject {
 
     func playContext(path: String, shuffle: Bool) {
         configureAudioSession()
-        mediaBridge.playContext(path: path, shuffle: shuffle)
+        if isImmersiveOpen {
+            activeImmersiveTargetPath = path
+            ringCollectRequested = path
+            ringCollectedPaths.remove(path)
+            playback.isCollectingTracks = true
+        }
+        mediaBridge.playContext(path: path, shuffle: shuffle, collectTracks: isImmersiveOpen)
     }
 
     func playArtistTrack(_ track: SpotifyTrack) {
@@ -1035,7 +1071,13 @@ final class SpotifyWebViewModel: ObservableObject {
 
     func play(_ item: CoverflowItem, shuffle: Bool = false) {
         configureAudioSession()
-        mediaBridge.playContext(path: item.href, shuffle: shuffle)
+        if isImmersiveOpen {
+            activeImmersiveTargetPath = item.href
+            ringCollectRequested = item.href
+            ringCollectedPaths.remove(item.href)
+            playback.isCollectingTracks = true
+        }
+        mediaBridge.playContext(path: item.href, shuffle: shuffle, collectTracks: isImmersiveOpen)
     }
 
     func playTrack(_ track: SpotifyTrack) {
@@ -1052,28 +1094,59 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     /// The ring shows the playlist/album the current song plays from. Its tracklist is read when the
-    /// hidden page shows that route; while immersive (page hidden) the page is sent there to collect it.
+    /// hidden page shows that route; while immersive (page hidden) the page is sent there to collect
+    /// ALL virtualized tracks (not just the initial 5–8 visible rows).
     private func updateRingContext(from state: SpotifyPlaybackState) {
         let path = state.contextPath
         guard !path.isEmpty else { return }
+
+        let availableTracks: [SpotifyTrack]
         if state.pagePath == path, !state.tracks.isEmpty {
+            availableTracks = state.tracks
+        } else if let cached = cachedDetailTracks[path], !cached.isEmpty {
+            availableTracks = cached
+        } else {
+            availableTracks = []
+        }
+
+        if !availableTracks.isEmpty {
             let contextArtwork = cachedCoverflowItems.first { $0.href == path }?.artworkURL ?? ""
             let context = RingContext(
                 path: path,
-                tracks: state.tracks,
+                tracks: availableTracks,
                 fallbackArtworkURL: contextArtwork.isEmpty ? state.artworkURL : contextArtwork
             )
             if context != ringContext { ringContext = context }
-        } else if isImmersiveOpen, ringContext?.path != path, ringCollectRequested != path,
-                  !state.contextIsGuess || ringContext == nil {
-            // A guessed album changes with every song; only use it when the ring has nothing yet,
-            // so song changes don't send the page off to scroll through a new tracklist each time.
-            ringCollectRequested = path
-            debugLog("Collecting ring tracks for \(path)")
-            mediaBridge.openAndCollectTracks(path: path)
+
+            if ringCollectRequested == path && state.pagePath == path && !state.isCollectingTracks {
+                ringCollectedPaths.insert(path)
+                if activeImmersiveTargetPath == path { activeImmersiveTargetPath = nil }
+            }
         }
-        // Re-open /lyrics once ring track collection finishes if immersive lyrics are toggled on.
+
+        // Always trigger one full scroll-and-collect pass for any new album/playlist in Immersive mode,
+        // even when `state.pagePath == path` already shows the first 5–8 rows!
+        if isImmersiveOpen,
+           !ringCollectedPaths.contains(path),
+           ringCollectRequested != path,
+           !state.isCollectingTracks {
+            let shouldCollect = !state.contextIsGuess
+                || ringContext == nil
+                || state.pagePath == path
+                || activeImmersiveTargetPath == path
+                || (ringContext?.path.hasPrefix("/album/") == true && path.hasPrefix("/album/"))
+            if shouldCollect {
+                ringCollectRequested = path
+                playback.isCollectingTracks = true
+                debugLog("Collecting full ring tracks for \(path)")
+                mediaBridge.openAndCollectTracks(path: path)
+                return
+            }
+        }
+
+        // Re-open /lyrics only after full tracklist collection has completed for the active ring context.
         if isImmersiveOpen, immersiveShowsLyrics, !state.isCollectingTracks,
+           (ringCollectedPaths.contains(path) || ringContext?.path == path),
            state.lyricsLines.isEmpty, state.pagePath != "/lyrics" {
             ensureImmersiveLyricsLoaded()
         }
@@ -1321,6 +1394,8 @@ final class SpotifyWebViewModel: ObservableObject {
                 self.libraryDetail = nil
                 self.ringContext = nil
                 self.ringCollectRequested = nil
+                self.ringCollectedPaths.removeAll()
+                self.activeImmersiveTargetPath = nil
                 self.didClaimPlayback = false
                 self.isLyricsMode = false
                 self.isKaraokeMode = false
