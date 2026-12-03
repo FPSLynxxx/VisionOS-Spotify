@@ -202,8 +202,10 @@ final class SpotifyWebViewModel: ObservableObject {
             Task { @MainActor in
                 let started = await AudioReactor.shared.start()
                 self.immersiveLiveAudio = started
+                self.appliedAudioCategory = started ? .playAndRecord : .playback
+                self.isAudioSessionActive = true
                 if !started {
-                    self.applyAudioSpatialMode()
+                    self.applyAudioSpatialMode(force: true)
                 }
                 // Changing AVAudioSession category (.playback -> .playAndRecord) causes WebKit to pause
                 // HTML5 audio; automatically resume playback if music was playing before the toggle.
@@ -218,7 +220,9 @@ final class SpotifyWebViewModel: ObservableObject {
         let shouldResume = isPlaying
         AudioReactor.shared.stop()
         immersiveLiveAudio = false
-        applyAudioSpatialMode()
+        appliedAudioCategory = .playback
+        isAudioSessionActive = true
+        applyAudioSpatialMode(force: true)
         if shouldResume {
             resumeAfterAudioSessionChange()
         }
@@ -253,6 +257,7 @@ final class SpotifyWebViewModel: ObservableObject {
             }
             guard !Task.isCancelled, let self else { return }
             if self.isPlaying {
+                self.userRequestedPauseAt = Date()
                 self.mediaBridge.pause()
             }
             self.sleepTimerTask = nil
@@ -286,19 +291,56 @@ final class SpotifyWebViewModel: ObservableObject {
     private var lastAutoReloadForPlay: Date = .distantPast
     private var startingPlaybackTimeoutTask: Task<Void, Never>?
     private var wakeVerifyTask: Task<Void, Never>?
+    private var transitionResumeTask: Task<Void, Never>?
+    private var lastImmersiveTransitionAt: Date = .distantPast
+    private var userRequestedPauseAt: Date = .distantPast
+    private var isAudioSessionActive = false
+    private var appliedAudioCategory: AVAudioSession.Category?
+    private var appliedSpatialMode: AudioSpatialMode?
     private var notificationTokens: [NSObjectProtocol] = []
 
-    /// Configures and activates the shared playback `AVAudioSession`. Preserves `.playAndRecord`
-    /// while `AudioReactor` Live Mic FFT is active so tapping Play or waking never kills the mic tap.
-    func configureAudioSession() {
+    /// Configures and activates the shared playback `AVAudioSession` idempotently.
+    /// Avoids redundant `setCategory`/`setActive(true)` calls while Spotify audio is already playing
+    /// (which on visionOS can cause WebKit's HTML5 audio element to momentarily pause), while preserving
+    /// `.playAndRecord` whenever `AudioReactor` Live Mic FFT is active.
+    func configureAudioSession(force: Bool = false) {
+        let desiredCategory: AVAudioSession.Category = AudioReactor.shared.isActiveSession ? .playAndRecord : .playback
+        if !force && isAudioSessionActive && appliedAudioCategory == desiredCategory {
+            return
+        }
         do {
             let session = AVAudioSession.sharedInstance()
             if !AudioReactor.shared.isActiveSession {
                 try session.setCategory(.playback, mode: .default, options: [])
             }
             try session.setActive(true)
+            appliedAudioCategory = desiredCategory
+            isAudioSessionActive = true
         } catch {
             debugLog("Failed to configure AVAudioSession: \(error.localizedDescription)")
+        }
+    }
+
+    /// Preserves uninterrupted playback across `WindowGroup <-> ImmersiveSpace` transitions on visionOS.
+    /// Captures whether Spotify was playing before the transition and gently resumes WebKit audio if
+    /// the OS scene transition paused it (without re-poking `AVAudioSession` or overriding a user Pause tap).
+    func preservePlaybackAcrossTransition(wasPlaying: Bool) {
+        lastImmersiveTransitionAt = Date()
+        transitionResumeTask?.cancel()
+        transitionResumeTask = nil
+        guard wasPlaying else { return }
+        transitionResumeTask = Task { @MainActor [weak self] in
+            for delayMs in [180, 520, 1100] {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard !Task.isCancelled, let self else { return }
+                // Respect explicit user pause taps during the transition window.
+                if Date().timeIntervalSince(self.userRequestedPauseAt) < 3.0 {
+                    return
+                }
+                if !self.isPlaying {
+                    self.mediaBridge.play()
+                }
+            }
         }
     }
 
@@ -312,11 +354,18 @@ final class SpotifyWebViewModel: ObservableObject {
         guard Date().timeIntervalSince(lastResumeCheck) > 1.5 else { return }
         lastResumeCheck = Date()
 
-        configureAudioSession()
-        applyAudioSpatialMode()
-
         let sleepDuration = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
+
+        // Switching between Mini Player and ImmersiveSpace triggers scene activation notifications;
+        // skip poking AVAudioSession or running full wake probes during a fresh Immersive transition
+        // so WebKit HTML5 playback never stutters or pauses.
+        if Date().timeIntervalSince(lastImmersiveTransitionAt) < 3.0 && sleepDuration < 5.0 {
+            return
+        }
+
+        configureAudioSession(force: sleepDuration > 5.0)
+        applyAudioSpatialMode(force: sleepDuration > 5.0)
 
         // Rescue stuck `isImmersiveOpen` (visionOS can dismiss ImmersiveSpace during sleep without firing onDisappear,
         // which would otherwise leave ContentView stuck rendering EmptyView() — an invisible window).
@@ -495,16 +544,20 @@ final class SpotifyWebViewModel: ObservableObject {
     }
 
     func toggleImmersive(open: OpenImmersiveSpaceAction, dismiss: DismissImmersiveSpaceAction) {
-        Task {
+        let wasPlaying = isPlaying
+        lastImmersiveTransitionAt = Date()
+        Task { @MainActor in
             if isImmersiveOpen {
                 debugLog("Dismissing immersive space")
                 isImmersiveOpen = false
                 bringMainWindowToFront()
                 await dismiss()
                 bringMainWindowToFront()
+                preservePlaybackAcrossTransition(wasPlaying: wasPlaying)
             } else {
                 let result = await open(id: Self.immersiveSpaceID)
                 debugLog("openImmersiveSpace result: \(String(describing: result))")
+                preservePlaybackAcrossTransition(wasPlaying: wasPlaying)
             }
         }
     }
@@ -671,6 +724,7 @@ final class SpotifyWebViewModel: ObservableObject {
             case true?:
                 self.requestPlay()
             case false?:
+                self.userRequestedPauseAt = Date()
                 self.clearPendingAutoPlay()
                 self.mediaBridge.pause()
             case nil:
@@ -743,11 +797,15 @@ final class SpotifyWebViewModel: ObservableObject {
                 switch type {
                 case .began:
                     self.wasPlayingBeforeInterruption = self.isPlaying
+                    self.isAudioSessionActive = false
                 case .ended:
-                    self.configureAudioSession()
-                    self.applyAudioSpatialMode()
+                    self.configureAudioSession(force: true)
+                    self.applyAudioSpatialMode(force: true)
                     let options = rawOptions.map { AVAudioSession.InterruptionOptions(rawValue: $0) } ?? []
-                    if options.contains(.shouldResume) && self.wasPlayingBeforeInterruption {
+                    let duringImmersiveTransition = Date().timeIntervalSince(self.lastImmersiveTransitionAt) < 4.0
+                    if (options.contains(.shouldResume) || duringImmersiveTransition)
+                        && self.wasPlayingBeforeInterruption
+                        && Date().timeIntervalSince(self.userRequestedPauseAt) > 3.0 {
                         self.wasPlayingBeforeInterruption = false
                         self.requestPlay()
                     }
@@ -765,8 +823,11 @@ final class SpotifyWebViewModel: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.debugLog("AVAudioSession media services reset — reconfiguring audio")
-                self.configureAudioSession()
-                self.applyAudioSpatialMode()
+                self.isAudioSessionActive = false
+                self.appliedAudioCategory = nil
+                self.appliedSpatialMode = nil
+                self.configureAudioSession(force: true)
+                self.applyAudioSpatialMode(force: true)
             }
         })
     }
@@ -781,10 +842,13 @@ final class SpotifyWebViewModel: ObservableObject {
     func setAudioSpatialMode(_ mode: AudioSpatialMode) {
         audioSpatialMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: DefaultsKey.audioSpatialMode)
-        applyAudioSpatialMode()
+        applyAudioSpatialMode(force: true)
     }
 
-    func applyAudioSpatialMode() {
+    func applyAudioSpatialMode(force: Bool = false) {
+        if !force && appliedSpatialMode == audioSpatialMode {
+            return
+        }
         let session = AVAudioSession.sharedInstance()
         do {
             switch audioSpatialMode {
@@ -807,6 +871,7 @@ final class SpotifyWebViewModel: ObservableObject {
                     )
                 }
             }
+            appliedSpatialMode = audioSpatialMode
         } catch {
             debugLog("Audio spatial mode error: \(error.localizedDescription)")
         }
@@ -1203,6 +1268,9 @@ final class SpotifyWebViewModel: ObservableObject {
     func togglePlayPause() {
         configureAudioSession()
         if isPlaying {
+            userRequestedPauseAt = Date()
+            transitionResumeTask?.cancel()
+            transitionResumeTask = nil
             clearPendingAutoPlay()
             mediaBridge.pause()
             return

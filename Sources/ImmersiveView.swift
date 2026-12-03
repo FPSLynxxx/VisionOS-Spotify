@@ -13,8 +13,7 @@ struct ImmersiveView: View {
     @State private var scene = ImmersiveScene()
     @State private var updateSubscription: EventSubscription?
     @State private var headTrackingSession: ARKitSession?
-    @State private var worldTracking: WorldTrackingProvider?
-    @State private var didMeasureEyeHeight = false
+    @State private var headPoseTask: Task<Void, Never>?
     @State private var ringDragStart: Float?
     /// What the current drag on a ring card is doing; decided by its first few centimetres of travel.
     @State private var dragMode: DragMode = .undecided
@@ -41,21 +40,6 @@ struct ImmersiveView: View {
             }
             updateSubscription = content.subscribe(to: SceneEvents.Update.self) { event in
                 MainActor.assumeIsolated {
-                    if let provider = worldTracking,
-                       provider.state == .running,
-                       let device = provider.queryDeviceAnchor(atTimestamp: CACurrentMediaTime()) {
-                        let t = device.originFromAnchorTransform
-                        let pos = SIMD3<Float>(t.columns.3.x, t.columns.3.y, t.columns.3.z)
-                        let rawFwd = SIMD3<Float>(-t.columns.2.x, -t.columns.2.y, -t.columns.2.z)
-                        if simd_length(rawFwd) > 0.001 {
-                            scene.updateViewPose(position: pos, forward: simd_normalize(rawFwd))
-                        }
-                        if !didMeasureEyeHeight {
-                            didMeasureEyeHeight = true
-                            model.debugLog("Eye height: \(String(format: "%.2f", pos.y)) m (live GPU frustum culling active)")
-                            scene.layout(eyeHeight: pos.y)
-                        }
-                    }
                     scene.tick(deltaTime: Float(event.deltaTime), isPlaying: model.isPlaying)
                 }
             }
@@ -79,9 +63,12 @@ struct ImmersiveView: View {
         } attachments: {
             Attachment(id: "controls") {
                 ImmersiveControls(model: model) {
+                    let wasPlaying = model.isPlaying
                     Task { @MainActor in
                         // Restore main window content & Liquid Glass BEFORE dismissing ImmersiveSpace
-                        // so Mini Player is already rendered and visible the moment the space closes.
+                        // so Mini Player is already rendered and visible the moment the space closes,
+                        // and preserve uninterrupted playback across the visionOS scene transition.
+                        model.preservePlaybackAcrossTransition(wasPlaying: wasPlaying)
                         model.isImmersiveOpen = false
                         model.bringMainWindowToFront()
                         await dismissImmersiveSpace()
@@ -198,15 +185,18 @@ struct ImmersiveView: View {
             model.ensureImmersiveLyricsLoaded()
         }
         .onDisappear {
+            let wasPlaying = model.isPlaying
             model.isImmersiveOpen = false
             if model.immersiveLiveAudio {
                 model.stopImmersiveLiveAudioPreservingPlayback()
+            } else {
+                model.preservePlaybackAcrossTransition(wasPlaying: wasPlaying)
             }
             model.bringMainWindowToFront()
+            headPoseTask?.cancel()
+            headPoseTask = nil
             headTrackingSession?.stop()
             headTrackingSession = nil
-            worldTracking = nil
-            didMeasureEyeHeight = false
             PerfMonitor.shared.isExportEnabled = false
             PerfMonitor.shared.stopMainThreadWatchdog()
             updateSubscription?.cancel()
@@ -251,17 +241,47 @@ struct ImmersiveView: View {
         }
     }
 
-    /// Runs world tracking (no permission prompt needed in an ImmersiveSpace) to anchor layout at
-    /// eye level and feed live gaze pose into the Metal compute shader for GPU frustum culling.
+    /// Runs world tracking off the main thread (30 Hz detached poller -> zero main-thread ARKit IPC!)
+    /// to anchor layout at eye level and feed live gaze pose into the Metal GPU frustum & comfort culler.
     private func startHeadTracking() async {
         let session = ARKitSession()
         let provider = WorldTrackingProvider()
         headTrackingSession = session
-        worldTracking = provider
         do {
             try await session.run([provider])
         } catch {
             model.debugLog("World tracking unavailable: \(error)")
+            return
+        }
+        guard !Task.isCancelled else {
+            session.stop()
+            return
+        }
+        let poseSink = scene.headPoseSink
+        let sceneRef = scene
+        headPoseTask?.cancel()
+        headPoseTask = Task.detached(priority: .userInitiated) { [weak model] in
+            var anchoredEye = false
+            while !Task.isCancelled {
+                if provider.state == .running,
+                   let device = provider.queryDeviceAnchor(atTimestamp: CACurrentMediaTime()) {
+                    let t = device.originFromAnchorTransform
+                    let pos = SIMD3<Float>(t.columns.3.x, t.columns.3.y, t.columns.3.z)
+                    let rawFwd = SIMD3<Float>(-t.columns.2.x, -t.columns.2.y, -t.columns.2.z)
+                    if simd_length(rawFwd) > 0.001 {
+                        poseSink?.update(position: pos, forward: simd_normalize(rawFwd))
+                    }
+                    if !anchoredEye {
+                        anchoredEye = true
+                        let eyeY = pos.y
+                        await MainActor.run {
+                            model?.debugLog("Eye height: \(String(format: "%.2f", eyeY)) m (off-main-thread GPU culling active)")
+                            sceneRef.layout(eyeHeight: eyeY)
+                        }
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(33))
+            }
         }
     }
 
@@ -1103,26 +1123,37 @@ final class ImmersiveScene {
         panelRoot.orientation = simd_quatf(angle: atan2(-position.x, -position.z), axis: [0, 1, 0])
     }
 
+    private var lastVisibilityState: (Bool, Bool, Bool, Bool, SpectrumRingsVisualizer.Mode)?
+    private var lastImmersionAmount: Float = 1.0
+
+    var headPoseSink: VisualizerHeadPoseSink? {
+        visualizer?.headPoseSink
+    }
+
     func setImmersionAmount(_ amount: Double) {
+        let clamped = Float(max(amount, 0))
+        lastImmersionAmount = clamped
         if amount >= 0.999 {
             skyRoot.components.remove(OpacityComponent.self)
-            floorGlow.isEnabled = true
+            floorGlow.isEnabled = !visualizerAnchor.isEnabled
         } else {
-            let clamped = Float(max(amount, 0))
             skyRoot.components.set(OpacityComponent(opacity: clamped))
-            floorGlow.isEnabled = clamped > 0.05
+            floorGlow.isEnabled = !visualizerAnchor.isEnabled && clamped > 0.05
         }
     }
 
-    func updateViewPose(position: SIMD3<Float>, forward: SIMD3<Float>) {
-        visualizer?.updateViewPose(position: position, forward: forward)
-    }
-
     func setVisible(ring: Bool, stage showStage: Bool, visualizer showVisualizer: Bool, lyrics showLyrics: Bool, visualizerMode: SpectrumRingsVisualizer.Mode) {
+        if let prev = lastVisibilityState,
+           prev.0 == ring && prev.1 == showStage && prev.2 == showVisualizer && prev.3 == showLyrics && prev.4 == visualizerMode {
+            return
+        }
+        lastVisibilityState = (ring, showStage, showVisualizer, showLyrics, visualizerMode)
         ringRoot.isEnabled = ring
         stage.isEnabled = showStage
         stageTitleAnchor.isEnabled = showStage
         visualizerAnchor.isEnabled = showVisualizer
+        // Disable giant transparent floor plane while opaque Metal 360° floor grid is active (saves stereo GPU fill-rate!)
+        floorGlow.isEnabled = !showVisualizer && lastImmersionAmount > 0.05
         lyricsAnchor.isEnabled = showLyrics
         visualizer?.mode = visualizerMode
         if skyUsesDarkVoid != showVisualizer {
@@ -1782,7 +1813,7 @@ final class ImmersiveScene {
         let p0 = palette.first ?? defaultPalette[0]
         let p1 = palette.count > 1 ? palette[1] : p0
         let p2 = palette.count > 2 ? palette[2] : p1
-        let dim: Float = darkVoid ? 0.16 : 0.72
+        let dim: Float = darkVoid ? 0.09 : 0.72
         let width = 64, height = 32
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
