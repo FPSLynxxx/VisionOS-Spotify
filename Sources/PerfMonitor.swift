@@ -1,12 +1,41 @@
 import Foundation
+import os
 import QuartzCore
 
 /// Lightweight in-app profiler for the immersive space: frame pacing from RealityKit's update loop,
-/// main-thread cost of named sections, async load times, and a log of hitches with the events that
-/// preceded them. Publishes a snapshot once a second (cheap to observe) and can export it as JSON.
+/// main-thread cost of named sections, async load times, Metal GPU compute timing (`gpuStartTime`/`gpuEndTime`),
+/// and a log of hitches with the events that preceded them. Publishes a snapshot once a second.
 @MainActor
 final class PerfMonitor: ObservableObject {
     static let shared = PerfMonitor()
+
+    struct MetalStats: Equatable {
+        var deviceName: String = ""
+        var modeName: String = ""
+        var activeParticles: Int = 0
+        var activeTriangles: Int = 0
+        var dispatchesPerSec: Int = 0
+        var skippedFrames: Int = 0
+        var encodeAvgMs: Double = 0
+        var encodeMaxMs: Double = 0
+        var gpuAvgMs: Double = 0
+        var gpuMaxMs: Double = 0
+        var isActive: Bool = false
+    }
+
+    private struct MetalAccumulator: Sendable {
+        var deviceName: String = ""
+        var modeName: String = ""
+        var activeParticles: Int = 0
+        var activeTriangles: Int = 0
+        var dispatches: Int = 0
+        var skipped: Int = 0
+        var encodeTotalSec: Double = 0
+        var encodeMaxSec: Double = 0
+        var gpuCount: Int = 0
+        var gpuTotalSec: Double = 0
+        var gpuMaxSec: Double = 0
+    }
 
     struct Section: Equatable, Identifiable {
         let name: String
@@ -28,6 +57,8 @@ final class PerfMonitor: ObservableObject {
         var asyncWork: [Section] = []
         /// Most recent first.
         var events: [String] = []
+        /// Live Metal GPU compute & particle throughput telemetry.
+        var metal = MetalStats()
     }
 
     @Published private(set) var snapshot = Snapshot()
@@ -54,6 +85,44 @@ final class PerfMonitor: ObservableObject {
     private init() {}
     private var watchdog: Timer?
     private var lastStall: (time: Double, ms: Double)?
+    private nonisolated static let metalLock = OSAllocatedUnfairLock(initialState: MetalAccumulator())
+
+    /// Record a Metal GPU command-buffer encode on the main thread (CPU dispatch cost + geometry counts).
+    nonisolated static func recordMetalEncode(
+        deviceName: String,
+        modeName: String,
+        particles: Int,
+        triangles: Int,
+        encodeSeconds: Double
+    ) {
+        guard encodeSeconds.isFinite, encodeSeconds >= 0 else { return }
+        metalLock.withLock { acc in
+            acc.deviceName = deviceName
+            acc.modeName = modeName
+            acc.activeParticles = particles
+            acc.activeTriangles = triangles
+            acc.dispatches += 1
+            acc.encodeTotalSec += encodeSeconds
+            acc.encodeMaxSec = max(acc.encodeMaxSec, encodeSeconds)
+        }
+    }
+
+    /// Record hardware GPU shader execution duration from `MTLCommandBuffer.addCompletedHandler` (any thread).
+    nonisolated static func recordMetalGPU(seconds: Double) {
+        guard seconds.isFinite, seconds > 0, seconds < 1.0 else { return }
+        metalLock.withLock { acc in
+            acc.gpuCount += 1
+            acc.gpuTotalSec += seconds
+            acc.gpuMaxSec = max(acc.gpuMaxSec, seconds)
+        }
+    }
+
+    /// Record a backpressure-skipped Metal dispatch (prevents GPU command queue buildup).
+    nonisolated static func recordMetalBackpressureSkip() {
+        metalLock.withLock { acc in
+            acc.skipped += 1
+        }
+    }
 
     /// Reset accumulated counts when opening ImmersiveSpace so idle history doesn't skew the first snapshot.
     func reset() {
@@ -62,6 +131,15 @@ final class PerfMonitor: ObservableObject {
         hitchTimes.removeAll(keepingCapacity: true)
         sectionTotals.removeAll(keepingCapacity: true)
         asyncTotals.removeAll(keepingCapacity: true)
+        Self.metalLock.withLock { acc in
+            acc.dispatches = 0
+            acc.skipped = 0
+            acc.encodeTotalSec = 0
+            acc.encodeMaxSec = 0
+            acc.gpuCount = 0
+            acc.gpuTotalSec = 0
+            acc.gpuMaxSec = 0
+        }
         lastPublish = CACurrentMediaTime()
     }
 
@@ -167,11 +245,42 @@ final class PerfMonitor: ObservableObject {
         next.sections = Self.sections(sectionTotals)
         next.asyncWork = Self.sections(asyncTotals)
         next.events = events
+        next.metal = drainMetalStats()
         sectionTotals.removeAll(keepingCapacity: true)
         asyncTotals.removeAll(keepingCapacity: true)
 
         if next != snapshot { snapshot = next }
         if isExportEnabled, let exportJSON { exportJSON(Self.json(next)) }
+    }
+
+    private func drainMetalStats() -> MetalStats {
+        let acc = Self.metalLock.withLock { state -> MetalAccumulator in
+            let copy = state
+            state.dispatches = 0
+            state.skipped = 0
+            state.encodeTotalSec = 0
+            state.encodeMaxSec = 0
+            state.gpuCount = 0
+            state.gpuTotalSec = 0
+            state.gpuMaxSec = 0
+            return copy
+        }
+        guard acc.dispatches > 0 || acc.gpuCount > 0 else { return MetalStats() }
+        let encDiv = Double(max(acc.dispatches, 1))
+        let gpuDiv = Double(max(acc.gpuCount, 1))
+        return MetalStats(
+            deviceName: acc.deviceName,
+            modeName: acc.modeName,
+            activeParticles: acc.activeParticles,
+            activeTriangles: acc.activeTriangles,
+            dispatchesPerSec: acc.dispatches,
+            skippedFrames: acc.skipped,
+            encodeAvgMs: Self.finite(acc.encodeTotalSec / encDiv * 1000),
+            encodeMaxMs: Self.finite(acc.encodeMaxSec * 1000),
+            gpuAvgMs: Self.finite(acc.gpuTotalSec / gpuDiv * 1000),
+            gpuMaxMs: Self.finite(acc.gpuMaxSec * 1000),
+            isActive: true
+        )
     }
 
     private static func finite(_ value: Double) -> Double {
@@ -210,7 +319,20 @@ final class PerfMonitor: ObservableObject {
             "hitchesLastMinute": snapshot.hitchesLastMinute,
             "sections": sectionList(snapshot.sections),
             "async": sectionList(snapshot.asyncWork),
-            "events": snapshot.events
+            "events": snapshot.events,
+            "metal": [
+                "active": snapshot.metal.isActive,
+                "device": snapshot.metal.deviceName,
+                "mode": snapshot.metal.modeName,
+                "particles": snapshot.metal.activeParticles,
+                "triangles": snapshot.metal.activeTriangles,
+                "dispatchesPerSec": snapshot.metal.dispatchesPerSec,
+                "skippedFrames": snapshot.metal.skippedFrames,
+                "encodeAvgMs": round(finite(snapshot.metal.encodeAvgMs) * 100) / 100,
+                "encodeMaxMs": round(finite(snapshot.metal.encodeMaxMs) * 100) / 100,
+                "gpuAvgMs": round(finite(snapshot.metal.gpuAvgMs) * 100) / 100,
+                "gpuMaxMs": round(finite(snapshot.metal.gpuMaxMs) * 100) / 100
+            ]
         ]
         guard JSONSerialization.isValidJSONObject(object),
               let data = try? JSONSerialization.data(withJSONObject: object),

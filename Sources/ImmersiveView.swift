@@ -326,25 +326,28 @@ private struct ImmersiveStageTitleView: View, Equatable {
                     .font(.system(size: 32, weight: .bold))
                     .foregroundStyle(Color.white)
                     .lineLimit(1)
-                    .shadow(color: .black.opacity(0.68), radius: 12, y: 3)
+                    .shadow(color: .black.opacity(0.95), radius: 3, y: 1)
+                    .shadow(color: .black.opacity(0.80), radius: 14, y: 4)
                 if !album.isEmpty {
                     Text(album)
                         .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.78))
+                        .foregroundStyle(Color.white.opacity(0.86))
                         .lineLimit(1)
-                        .shadow(color: .black.opacity(0.6), radius: 10, y: 2)
+                        .shadow(color: .black.opacity(0.95), radius: 3, y: 1)
+                        .shadow(color: .black.opacity(0.75), radius: 12, y: 3)
                 }
                 if !artist.isEmpty {
                     Text(artist)
                         .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.66))
+                        .foregroundStyle(Color.white.opacity(0.76))
                         .lineLimit(1)
-                        .shadow(color: .black.opacity(0.6), radius: 10, y: 2)
+                        .shadow(color: .black.opacity(0.95), radius: 3, y: 1)
+                        .shadow(color: .black.opacity(0.75), radius: 12, y: 3)
                 }
             }
         }
         .multilineTextAlignment(.center)
-        .frame(width: 960, height: 130)
+        .frame(width: 960, height: 140)
         .background(Color.clear)
     }
 }
@@ -381,10 +384,11 @@ private struct ImmersiveLyricsView: View, Equatable {
                 if let prev = lyric(at: currentIdx - 1) {
                     Text(prev)
                         .font(.system(size: 38, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.38))
+                        .foregroundStyle(Color.white.opacity(0.48))
                         .multilineTextAlignment(.center)
                         .lineLimit(1)
-                        .shadow(color: .black.opacity(0.58), radius: 12, y: 2)
+                        .shadow(color: .black.opacity(0.95), radius: 3, y: 1)
+                        .shadow(color: .black.opacity(0.72), radius: 12, y: 3)
                         .transition(.opacity)
                 }
 
@@ -395,7 +399,8 @@ private struct ImmersiveLyricsView: View, Equatable {
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .minimumScaleFactor(0.75)
-                        .shadow(color: .black.opacity(0.78), radius: 18, y: 5)
+                        .shadow(color: .black.opacity(0.98), radius: 4, y: 2)
+                        .shadow(color: .black.opacity(0.85), radius: 18, y: 5)
                         .id("active-\(currentIdx)")
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
@@ -406,10 +411,11 @@ private struct ImmersiveLyricsView: View, Equatable {
                     } label: {
                         Text(next)
                             .font(.system(size: 44, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.58))
+                            .foregroundStyle(Color.white.opacity(0.68))
                             .multilineTextAlignment(.center)
                             .lineLimit(1)
-                            .shadow(color: .black.opacity(0.58), radius: 12, y: 2)
+                            .shadow(color: .black.opacity(0.95), radius: 3, y: 1)
+                            .shadow(color: .black.opacity(0.72), radius: 12, y: 3)
                     }
                     .buttonStyle(.plain)
                     .transition(.opacity)
@@ -558,8 +564,8 @@ private struct ImmersiveControls: View {
                     Button {
                         if !model.immersiveShowsVisualizer {
                             model.immersiveShowsVisualizer = true
-                            model.immersiveVisualizerMode = .dome
-                        } else if model.immersiveVisualizerMode == .galaxy {
+                            model.immersiveVisualizerMode = .edge
+                        } else if model.immersiveVisualizerMode == .mandala {
                             model.immersiveShowsVisualizer = false
                         } else {
                             model.immersiveVisualizerMode = model.immersiveVisualizerMode.next
@@ -578,7 +584,7 @@ private struct ImmersiveControls: View {
                     }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
-                    .help("Cycle 360° Visualizer: Dome → Aurora → Galaxy → Off")
+                    .help("Cycle Metal GPU Visualizer: Edge → Ribbons → Supernova → Mandala → Off")
                 }
 
                 HStack(spacing: 8) {
@@ -724,7 +730,19 @@ private struct PerfOverlay: View {
             Text(String(format: "%.0f fps · avg %.1f ms · p95 %.1f ms · worst %.0f ms",
                         snapshot.fps, snapshot.averageFrameMs, snapshot.p95FrameMs, snapshot.worstFrameMs))
             Text("\(snapshot.hitchesLastMinute) hitches (>25 ms) in the last minute")
-                .foregroundStyle(snapshot.hitchesLastMinute > 0 ? .orange : .secondary)
+                .foregroundStyle(snapshot.hitchesLastMinute > 0 ? Color.orange : Color.secondary)
+
+            if snapshot.metal.isActive {
+                let m = snapshot.metal
+                Text("Metal GPU (\(m.deviceName)) · \(m.modeName)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color(red: 0.45, green: 0.85, blue: 1.0))
+                    .padding(.top, 4)
+                Text(String(format: "%d pts · %dk tris · %d disp/s · %d skips",
+                            m.activeParticles, m.activeTriangles / 1000, m.dispatchesPerSec, m.skippedFrames))
+                Text(String(format: "CPU encode  avg %.2f ms  max %.2f ms", m.encodeAvgMs, m.encodeMaxMs))
+                Text(String(format: "GPU shader  avg %.2f ms  max %.2f ms", m.gpuAvgMs, m.gpuMaxMs))
+            }
 
             if !snapshot.sections.isEmpty {
                 Text("Main thread, last second").font(.subheadline.weight(.semibold)).padding(.top, 4)
@@ -775,6 +793,8 @@ final class ImmersiveScene {
     private var skyFadeProgress: Float?
     private var skyRedrawGeneration = 0
     private var floorGlowGeneration = 0
+    private var lastSkyPalette: [SIMD3<Float>] = defaultPalette
+    private var skyUsesDarkVoid = true
     private static let skyFadeDuration: Float = 1.8
     private static let defaultPalette: [SIMD3<Float>] = [SIMD3(0.35, 0.45, 0.9), SIMD3(0.7, 0.35, 0.8), SIMD3(0.3, 0.7, 0.8)]
 
@@ -859,7 +879,7 @@ final class ImmersiveScene {
 
     init() {
         // Two identical inverted spheres for single-upload, zero-hitch sky crossfades (skyNext scales to 0.98 inside skyCurrent).
-        var skyMaterial = UnlitMaterial(color: UIColor(red: 0.10, green: 0.12, blue: 0.22, alpha: 1))
+        var skyMaterial = UnlitMaterial(color: UIColor(red: 0.02, green: 0.025, blue: 0.05, alpha: 1))
         skyMaterial.faceCulling = .front
         let skyMesh = MeshResource.generateSphere(radius: 40)
         skyCurrent = ModelEntity(mesh: skyMesh, materials: [skyMaterial])
@@ -990,7 +1010,8 @@ final class ImmersiveScene {
             let viz = try SpectrumRingsVisualizer()
             visualizer = viz
             visualizerAnchor.addChild(viz.root)
-            visualizerStatus = "visualizer ready"
+            visualizerStatus = viz.statusSummary
+            layout(eyeHeight: eyeHeight)
         } catch {
             visualizerStatus = "visualizer failed: \(error)"
         }
@@ -1029,26 +1050,34 @@ final class ImmersiveScene {
         if !panelMoved {
             panelRoot.position = [0, eyeHeight - Self.cardSize - 0.1 - Self.panelHeight / 2, -1.35]
         }
-        // Big cover sits on top of the ring, just above the front (playing) card.
-        let stageSize: Float = 0.9
-        stage.scale = SIMD3(repeating: stageSize / 1.3)
-        stage.position = [0, eyeHeight + 0.12 + stageSize / 2, -ringRadius]
-
-        // Large transparent lyrics float directly above the stage cover, scaled proportionally with
-        // viewing distance (`ringRadius`) so text stays concert-sized (~3° angular height) on both small
-        // albums (2.6m) and 60-song playlists (5.7m).
+        // Stack vertically from ring top with guaranteed positive air gaps at every ring radius (2.6m -> 5.7m)
+        // so the focused ring card, Stage Title, Now Playing vinyl sleeve, and Lyrics NEVER clip into each other.
         let distanceScale = ringRadius / Self.minRingRadius
+        let ringTopY = eyeHeight + 0.06
+
+        // 1. Centered Song Title / Album / Artist cleanly above the focused ring card (+9 cm gap)
+        let titleScale: Float = 1.15 * distanceScale
+        let titleHalfHeight: Float = (140.0 / 1360.0) * 0.5 * titleScale
+        let titleCenterY = ringTopY + 0.09 + titleHalfHeight
+        stageTitleAnchor.scale = SIMD3(repeating: titleScale)
+        stageTitleAnchor.position = [0, titleCenterY, -ringRadius + 0.08]
+        stageTitleAnchor.orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
+
+        // 2. Giant 3D Vinyl Stage cleanly above Stage Title (+11 cm gap)
+        let stageSize: Float = 0.9
+        let stageBottomY = titleCenterY + titleHalfHeight + 0.11
+        stage.scale = SIMD3(repeating: stageSize / 1.3)
+        stage.position = [0, stageBottomY + stageSize / 2, -ringRadius]
+
+        // 3. Large concert-sized Lyrics cleanly above Now Playing cover (+16 cm gap)
         let lyricsScale: Float = 2.25 * distanceScale
         let lyricsHalfHeight: Float = (380.0 / 1360.0) * 0.5 * lyricsScale
         lyricsAnchor.scale = SIMD3(repeating: lyricsScale)
-        lyricsAnchor.position = [0, eyeHeight + 0.12 + stageSize + 0.16 + lyricsHalfHeight, -ringRadius + 0.12]
+        lyricsAnchor.position = [0, stageBottomY + stageSize + 0.16 + lyricsHalfHeight, -ringRadius + 0.12]
         lyricsAnchor.orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
 
-        // Clean transparent title + album + artist just under the stage sleeve, also distance-compensated.
-        let titleScale: Float = 1.35 * distanceScale
-        stageTitleAnchor.scale = SIMD3(repeating: titleScale)
-        stageTitleAnchor.position = [0, eyeHeight + 0.03, -ringRadius + 0.08]
-        stageTitleAnchor.orientation = simd_quatf(angle: 0, axis: [0, 1, 0])
+        // 4. Keep Metal Fresnel Energy Core centered right behind the levitating 3D vinyl stage.
+        visualizer?.updateLayout(eyeHeight: eyeHeight, ringRadius: ringRadius, stageCenter: stage.position)
     }
 
     // MARK: Movable player panel
@@ -1086,6 +1115,10 @@ final class ImmersiveScene {
         visualizerAnchor.isEnabled = showVisualizer
         lyricsAnchor.isEnabled = showLyrics
         visualizer?.mode = visualizerMode
+        if skyUsesDarkVoid != showVisualizer {
+            skyUsesDarkVoid = showVisualizer
+            crossfadeSky(to: lastSkyPalette)
+        }
     }
 
     func tick(deltaTime: Float, isPlaying: Bool) {
@@ -1434,7 +1467,8 @@ final class ImmersiveScene {
                   let tex = try? await TextureResource(image: cgImage, options: .init(semantic: .color, mipmapsMode: .allocateAndGenerateAll)) else { return }
             var mat = UnlitMaterial()
             mat.color = .init(tint: .white, texture: .init(tex))
-            mat.blending = .transparent(opacity: 1.0)
+            // Alpha-tested cutout discards transparent pixels in hardware: ZERO visible rectangle box & ZERO motion fade!
+            mat.opacityThreshold = 0.08
             labelPlane.model?.materials = [mat]
             labelPlane.isEnabled = true
         }
@@ -1503,9 +1537,13 @@ final class ImmersiveScene {
             let totalH = lineHeights.reduce(0, +)
             var y = max(4, (height - totalH) * 0.5)
             for (idx, item) in lines.enumerated() {
+                // Crisp dark outline (negative strokeWidth draws fill + outline) keeps white text
+                // razor-sharp on ANY bright or dark background with zero rectangular box.
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: item.font,
                     .foregroundColor: item.color,
+                    .strokeColor: UIColor.black.withAlphaComponent(0.92),
+                    .strokeWidth: -5.0,
                     .paragraphStyle: style,
                     .shadow: shadow
                 ]
@@ -1613,9 +1651,10 @@ final class ImmersiveScene {
 
     /// Upload the new song's sky texture ONCE to `skyNext` and crossfade it over `skyCurrent`.
     private func crossfadeSky(to palette: [SIMD3<Float>]) {
+        lastSkyPalette = palette
         skyRedrawGeneration += 1
         let generation = skyRedrawGeneration
-        guard let image = Self.environmentImage(palette: palette) else { return }
+        guard let image = Self.environmentImage(palette: palette, darkVoid: skyUsesDarkVoid) else { return }
         let started = CACurrentMediaTime()
         Task { [weak self] in
             guard let texture = try? await TextureResource(image: image, options: .init(semantic: .color)),
@@ -1735,12 +1774,14 @@ final class ImmersiveScene {
         return ModelEntity(mesh: resource, materials: [mat])
     }
 
-    /// Equirectangular sky texture from a palette: three vivid colours blended around and
-    /// top-to-bottom (the palette's brightness floor keeps dark artwork from leaving black patches).
-    private static func environmentImage(palette: [SIMD3<Float>]) -> CGImage? {
+    /// Equirectangular sky texture from a palette: deep micro-OLED nebula void when the Metal
+    /// visualizer is active (so additive Fresnel glow, particles, and white text pop with high contrast),
+    /// or full vivid album gradient when the visualizer is off.
+    private static func environmentImage(palette: [SIMD3<Float>], darkVoid: Bool) -> CGImage? {
         let p0 = palette.first ?? defaultPalette[0]
         let p1 = palette.count > 1 ? palette[1] : p0
         let p2 = palette.count > 2 ? palette[2] : p1
+        let dim: Float = darkVoid ? 0.16 : 0.72
         let width = 64, height = 32
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
@@ -1748,14 +1789,14 @@ final class ImmersiveScene {
             for x in 0..<width {
                 let angle = Float(x) / Float(width) * 2 * .pi
                 let around = 0.5 + 0.5 * cos(angle) // seamless at the wrap
-                let horizon = p0 * around + p1 * (1 - around)
+                let horizon = (p0 * around + p1 * (1 - around)) * dim
                 let color: SIMD3<Float>
                 if v < 0.5 {
                     let t = v / 0.5
-                    color = p2 * (1 - t) + horizon * t
+                    color = (p2 * dim * 0.45) * (1 - t) + horizon * t
                 } else {
                     let t = (v - 0.5) / 0.5
-                    color = horizon * (1 - t * 0.15)
+                    color = horizon * (1 - t * (darkVoid ? 0.65 : 0.25))
                 }
                 let i = (y * width + x) * 4
                 pixels[i] = UInt8(min(max(color.x, 0), 1) * 255)

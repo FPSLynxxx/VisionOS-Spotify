@@ -1,469 +1,471 @@
-// 3D 360° spatial visualizer engine for VisionSpotify ImmersiveSpace.
-// Three album-palette-synced 360° modes rendered via lightweight RealityKit LowLevelMesh buffers
-// tuned for locked 90 fps on Apple Vision Pro:
-//   1. dome   — Full 360° Listening Dome (Floor Beat Ripples + 360° Vortex Galaxy + Overhead Aurora)
-//   2. aurora — Aurora Cathedral (4 undulating 360° overhead silk ribbon curtains)
-//   3. galaxy — Vortex Galaxy (360 glowing micro-shards orbiting in a full 360° spherical vortex)
-//
-// Uses fast analytical trigonometric wave harmonics (no per-particle 3D Perlin noise on the main
-// thread) and 45 Hz vertex buffer pacing so RealityKit maintains silky locked 90 fps stereo output.
+// Metal GPU Compute 3D Particle & Fresnel Energy Core Visualizer for VisionSpotify ImmersiveSpace.
+// Inspired by Mochie's VRChat particle animations ("The Edge"):
+//   - 24,000 HDR additive billboard particles computed 100% on the M2 GPU via Metal compute shaders
+//     writing directly into RealityKit's `LowLevelMesh.replace(bufferIndex:using:)` (1 draw call, 0 CPU loops!)
+//   - Live 512×512 `rgba16Float` HDR Fresnel Plasma Energy Core rendered on GPU via `LowLevelTexture.replace(using:)`
+//   - 4 smoothly morphing 3D choreography formations: Edge, Ribbons, Supernova, Mandala
+//   - Built-in CPU encode & hardware GPU execution time profiling (`MTLCommandBuffer.gpuStartTime/gpuEndTime`)
 
 import Metal
+import os
+import QuartzCore
 import RealityKit
 import UIKit
 
 @MainActor
 final class SpectrumRingsVisualizer {
     enum Mode: String, CaseIterable {
-        case dome
-        case aurora
-        case galaxy
+        case edge
+        case ribbons
+        case supernova
+        case mandala
 
         var label: String {
             switch self {
-            case .dome: return "Dome"
-            case .aurora: return "Aurora"
-            case .galaxy: return "Galaxy"
+            case .edge: return "Edge"
+            case .ribbons: return "Ribbons"
+            case .supernova: return "Supernova"
+            case .mandala: return "Mandala"
             }
         }
 
         var icon: String {
             switch self {
-            case .dome: return "globe.americas.fill"
-            case .aurora: return "wind"
-            case .galaxy: return "sparkles"
+            case .edge: return "circle.hexagongrid.fill"
+            case .ribbons: return "wind"
+            case .supernova: return "rays"
+            case .mandala: return "sparkles"
+            }
+        }
+
+        var shaderIndex: Float {
+            switch self {
+            case .edge: return 0
+            case .ribbons: return 1
+            case .supernova: return 2
+            case .mandala: return 3
             }
         }
 
         var next: Mode {
             let all = Self.allCases
-            guard let idx = all.firstIndex(of: self) else { return .dome }
+            guard let idx = all.firstIndex(of: self) else { return .edge }
             return all[(idx + 1) % all.count]
         }
     }
 
-    private struct Vertex {
-        var position: SIMD3<Float>
-        var normal: SIMD3<Float>
+    // 20-byte tightly packed vertex matching Metal's `ParticleVertex` (packed_float3 + packed_float2).
+    private struct ParticleVertex {
+        var px: Float
+        var py: Float
+        var pz: Float
+        var u: Float
+        var v: Float
     }
 
-    private struct AuroraRibbon {
-        let radius: Float
-        let baseY: Float
-        let height: Float
-        let speed: Float
-        let phase: Float
-        let colorGroup: Int
-        let mesh: LowLevelMesh
-        let entity: ModelEntity
+    // 32-byte immutable per-particle seed matching Metal's `ParticleSeed`.
+    private struct ParticleSeed {
+        var a: SIMD4<Float>
+        var b: SIMD4<Float>
     }
 
-    private struct BeatRipple {
-        var radius: Float
-        var active: Bool
-        let mesh: LowLevelMesh
-        let entity: ModelEntity
+    // 112-byte 16-byte-aligned uniform block matching Metal's `EdgeUniforms`.
+    private struct EdgeUniforms {
+        var timeData: SIMD4<Float>
+        var audioData: SIMD4<Float>
+        var modeData: SIMD4<Float>
+        var coreCenter: SIMD4<Float>
+        var color0: SIMD4<Float>
+        var color1: SIMD4<Float>
+        var color2: SIMD4<Float>
     }
 
-    private struct GalaxyShard {
-        var theta: Float
-        var elev: Float
-        var radius: Float
-        var speed: Float
-        var bobPhase: Float
-        var size: Float
+    enum VisualizerError: Error {
+        case metalUnavailable
+        case shaderFunctionMissing(String)
+        case bufferAllocationFailed
     }
 
-    private static let colorGroups = 3
+    private static let particleCount = 24_000
+    private static let maxInFlightCommandBuffers = 2
     private static let beatInterval: Float = 0.5
-    private static let auroraSegments = 32
-    private static let galaxyShardsPerGroup = 120
-    private static let rippleSegments = 36
-    /// Pace LowLevelMesh vertex buffer writes to 45 Hz (every 2nd 90 Hz frame) to eliminate GPU stalls.
-    private static let meshUpdateInterval: Float = 1.0 / 45.0
+    private static let morphDuration: Float = 1.35
 
-    private static let tetra: [SIMD3<Float>] = [
-        SIMD3(1, 1, 1), SIMD3(-1, -1, 1), SIMD3(-1, 1, -1), SIMD3(1, -1, -1)
-    ].map { simd_normalize($0) }
-    private static let tetraIndices: [UInt32] = [0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2]
-
-    // MARK: - Scene Roots & State
+    // MARK: - Scene Roots & Public State
 
     let root = Entity()
-    var mode: Mode = .dome {
+    let statusSummary: String
+
+    var mode: Mode = .edge {
         didSet {
-            if oldValue != mode { applyModeVisibility() }
+            guard oldValue != mode else { return }
+            previousMode = oldValue
+            morphProgress = 0
         }
     }
 
-    private let auroraRoot = Entity()
-    private let galaxyRoot = Entity()
-    private let rippleRoot = Entity()
+    // MARK: - Metal Resources
 
-    private var auroraRibbons: [AuroraRibbon] = []
-    private var galaxyShards: [GalaxyShard] = []
-    private var galaxyMeshes: [LowLevelMesh] = []
-    private var galaxyEntities: [ModelEntity] = []
-    private var ripples: [BeatRipple] = []
-    private var nextRippleIndex = 0
+    private let device: MTLDevice
+    private let commandQueue: MTLCommandQueue
+    private let particlePipeline: MTLComputePipelineState
+    private let atlasPipeline: MTLComputePipelineState
+    private let corePipeline: MTLComputePipelineState
+    private let seedBuffer: MTLBuffer
+
+    private let particleMesh: LowLevelMesh
+    private let particleEntity: ModelEntity
+    private let atlasLowLevelTexture: LowLevelTexture
+    private let coreLowLevelTexture: LowLevelTexture
+    private let coreEntity: ModelEntity
+
+    private let inFlightLock = OSAllocatedUnfairLock(initialState: 0)
+
+    // MARK: - Animation & Audio State
 
     private var time: Float = 0
-    private var meshAccumulator: Float = 0
     private var beatClock: Float = 0
     private var beatEnvelope: Float = 0
-    private var pendingBeatRipple = false
-    private var paletteHues: [Float] = [0.62, 0.82, 0.52]
-    private var sharedHues: [Float] = [0.62, 0.82, 0.52]
-    private var appliedSharedHues: [Float] = [0.62, 0.82, 0.52]
+    private var shockwaveRadius: Float = 0.48
+    private var shockwaveAlpha: Float = 0
+    private var previousMode: Mode = .edge
+    private var morphProgress: Float = 1.0
+
+    private var targetColors: [SIMD3<Float>] = [
+        SIMD3(0.48, 0.38, 1.0),
+        SIMD3(0.25, 0.80, 1.0),
+        SIMD3(0.90, 0.35, 0.95)
+    ]
+    private var currentColors: [SIMD3<Float>] = [
+        SIMD3(0.48, 0.38, 1.0),
+        SIMD3(0.25, 0.80, 1.0),
+        SIMD3(0.90, 0.35, 0.95)
+    ]
+    private var atlasDirty = true
+    private var atlasColorAccumulator: Float = 0
+
+    private var eyeHeight: Float = 1.3
+    private var ringRadius: Float = 2.6
+    private var coreCenter: SIMD3<Float> = SIMD3(0, 1.85, -3.5)
 
     // MARK: - Init
 
     init() throws {
-        root.addChild(auroraRoot)
-        root.addChild(galaxyRoot)
-        root.addChild(rippleRoot)
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let commandQueue = device.makeCommandQueue(),
+              let library = device.makeDefaultLibrary() else {
+            throw VisualizerError.metalUnavailable
+        }
+        self.device = device
+        self.commandQueue = commandQueue
 
-        // 1. Aurora Cathedral: 4 overhead 360° silk ribbon curtains (264 total verts)
-        let ribbonConfigs: [(r: Float, y: Float, h: Float, speed: Float, phase: Float, group: Int)] = [
-            (5.0, 2.3, 1.65, 0.30, 0.0, 0),
-            (6.0, 3.1, 1.95, -0.24, 1.6, 1),
-            (7.1, 3.9, 2.15, 0.20, 3.2, 2),
-            (8.3, 4.8, 2.25, -0.16, 4.7, 0)
-        ]
-        for cfg in ribbonConfigs {
-            let bounds = BoundingBox(
-                min: SIMD3(-cfg.r - 1.5, cfg.y - 1.5, -cfg.r - 1.5),
-                max: SIMD3(cfg.r + 1.5, cfg.y + cfg.h + 2.0, cfg.r + 1.5)
-            )
-            let mesh = try Self.makeStripMesh(segments: Self.auroraSegments, bounds: bounds)
-            let entity = ModelEntity(mesh: try MeshResource(from: mesh), materials: [Self.auroraMaterial(hue: sharedHues[cfg.group])])
-            auroraRoot.addChild(entity)
-            auroraRibbons.append(AuroraRibbon(
-                radius: cfg.r, baseY: cfg.y, height: cfg.h,
-                speed: cfg.speed, phase: cfg.phase, colorGroup: cfg.group,
-                mesh: mesh, entity: entity
+        guard let particleFn = library.makeFunction(name: "updateEdgeParticles") else {
+            throw VisualizerError.shaderFunctionMissing("updateEdgeParticles")
+        }
+        guard let atlasFn = library.makeFunction(name: "renderParticleAtlas") else {
+            throw VisualizerError.shaderFunctionMissing("renderParticleAtlas")
+        }
+        guard let coreFn = library.makeFunction(name: "renderFresnelCore") else {
+            throw VisualizerError.shaderFunctionMissing("renderFresnelCore")
+        }
+
+        self.particlePipeline = try device.makeComputePipelineState(function: particleFn)
+        self.atlasPipeline = try device.makeComputePipelineState(function: atlasFn)
+        self.corePipeline = try device.makeComputePipelineState(function: coreFn)
+
+        // 1. Pre-generate 24,000 deterministic-distribution GPU particle seeds once.
+        var seeds = [ParticleSeed]()
+        seeds.reserveCapacity(Self.particleCount)
+        for i in 0..<Self.particleCount {
+            let u1 = Float.random(in: 0...1)
+            let u2 = Float.random(in: 0...1)
+            let u3 = Float.random(in: 0...1)
+            let u4 = Float.random(in: 0...1)
+            let speed = Float.random(in: 0.45...1.65) * (Bool.random() ? 1 : -1)
+            // Mix of crisp tiny stardust pinpoints and slightly larger glowing bokeh sparks
+            let size: Float = (i % 9 == 0) ? Float.random(in: 0.022...0.036) : Float.random(in: 0.008...0.019)
+            let phase = Float.random(in: 0..<(2 * .pi))
+            let colorRoll = Float.random(in: 0...1)
+            let tile: Float = colorRoll < 0.36 ? 0 : (colorRoll < 0.68 ? 1 : (colorRoll < 0.86 ? 2 : 3))
+            seeds.append(ParticleSeed(
+                a: SIMD4(u1, u2, u3, u4),
+                b: SIMD4(speed, size, phase, tile)
             ))
         }
-        writeAuroraVertices(isPlaying: true)
-
-        // 2. Vortex Galaxy: 360 glowing micro-shards orbiting in a full 360° spherical shell
-        let totalShards = Self.galaxyShardsPerGroup * Self.colorGroups
-        galaxyShards.reserveCapacity(totalShards)
-        for _ in 0..<totalShards {
-            galaxyShards.append(GalaxyShard(
-                theta: Float.random(in: 0..<(2 * .pi)),
-                elev: Float.random(in: -0.08...1.30),
-                radius: Float.random(in: 3.0...7.4),
-                speed: Float.random(in: 0.08...0.24) * (Bool.random() ? 1 : -1),
-                bobPhase: Float.random(in: 0..<(2 * .pi)),
-                size: Float.random(in: 0.024...0.052)
-            ))
+        guard let seedBuffer = device.makeBuffer(
+            bytes: &seeds,
+            length: seeds.count * MemoryLayout<ParticleSeed>.stride,
+            options: .storageModeShared
+        ) else {
+            throw VisualizerError.bufferAllocationFailed
         }
-        let galaxyBounds = BoundingBox(min: SIMD3(-8.5, 0, -8.5), max: SIMD3(8.5, 9.5, 8.5))
-        for group in 0..<Self.colorGroups {
-            let mesh = try Self.makeTetraMesh(particleCount: Self.galaxyShardsPerGroup, bounds: galaxyBounds)
-            galaxyMeshes.append(mesh)
-            let entity = ModelEntity(mesh: try MeshResource(from: mesh), materials: [Self.shardMaterial(hue: sharedHues[group])])
-            galaxyEntities.append(entity)
-            galaxyRoot.addChild(entity)
-        }
-        writeGalaxyVertices(pulse: 1.0)
+        self.seedBuffer = seedBuffer
 
-        // 3. Floor Beat Ripples: 3 expanding luminous rings for Full 360° Listening Dome
-        let rippleBounds = BoundingBox(min: SIMD3(-6, -0.1, -6), max: SIMD3(6, 0.2, 6))
-        for i in 0..<3 {
-            let mesh = try Self.makeStripMesh(segments: Self.rippleSegments, bounds: rippleBounds)
-            let entity = ModelEntity(mesh: try MeshResource(from: mesh), materials: [Self.auroraMaterial(hue: sharedHues[i % Self.colorGroups], opacity: 0.55)])
-            entity.isEnabled = false
-            rippleRoot.addChild(entity)
-            ripples.append(BeatRipple(radius: 0.65, active: false, mesh: mesh, entity: entity))
-        }
+        // 2. Create 256×64 HDR rgba16Float 4-sprite additive particle atlas texture.
+        var atlasDesc = LowLevelTexture.Descriptor()
+        atlasDesc.textureType = .type2D
+        atlasDesc.pixelFormat = .rgba16Float
+        atlasDesc.width = 256
+        atlasDesc.height = 64
+        atlasDesc.mipmapLevelCount = 1
+        atlasDesc.textureUsage = [.shaderRead, .shaderWrite]
+        let atlasLLT = try LowLevelTexture(descriptor: atlasDesc)
+        self.atlasLowLevelTexture = atlasLLT
+        let atlasTexRes = try TextureResource(from: atlasLLT)
 
-        applyModeVisibility()
+        // 3. Create 512×512 HDR rgba16Float Fresnel Plasma Energy Core texture.
+        var coreDesc = LowLevelTexture.Descriptor()
+        coreDesc.textureType = .type2D
+        coreDesc.pixelFormat = .rgba16Float
+        coreDesc.width = 512
+        coreDesc.height = 512
+        coreDesc.mipmapLevelCount = 1
+        coreDesc.textureUsage = [.shaderRead, .shaderWrite]
+        let coreLLT = try LowLevelTexture(descriptor: coreDesc)
+        self.coreLowLevelTexture = coreLLT
+        let coreTexRes = try TextureResource(from: coreLLT)
+
+        // 4. Create single-draw-call 24,000-quad LowLevelMesh (96,000 verts, 144,000 indices).
+        let mesh = try Self.makeParticleQuadMesh(particleCount: Self.particleCount)
+        self.particleMesh = mesh
+        var particleMat = UnlitMaterial()
+        particleMat.color = .init(tint: .white, texture: .init(atlasTexRes))
+        particleMat.blending = .transparent(opacity: 1.0)
+        particleMat.faceCulling = .none
+        self.particleEntity = ModelEntity(mesh: try MeshResource(from: mesh), materials: [particleMat])
+        root.addChild(particleEntity)
+
+        // 5. Create Fresnel Plasma Core entity floating behind/around the center stage.
+        var coreMat = UnlitMaterial()
+        coreMat.color = .init(tint: .white, texture: .init(coreTexRes))
+        coreMat.blending = .transparent(opacity: 1.0)
+        coreMat.faceCulling = .none
+        self.coreEntity = ModelEntity(mesh: .generatePlane(width: 4.8, height: 4.8), materials: [coreMat])
+        coreEntity.position = coreCenter
+        root.addChild(coreEntity)
+
+        self.statusSummary = "Metal GPU ready (\(device.name), \(Self.particleCount) particles)"
+
+        // Prime initial GPU atlas, core, and particle vertex buffers synchronously once.
+        dispatchMetalFrame(isPlaying: true, bass: 0.35, mid: 0.35, high: 0.35)
     }
 
-    private func applyModeVisibility() {
-        auroraRoot.isEnabled = (mode == .aurora || mode == .dome)
-        galaxyRoot.isEnabled = (mode == .galaxy || mode == .dome)
-        rippleRoot.isEnabled = (mode == .dome)
+    // MARK: - Layout & Palette
+
+    func updateLayout(eyeHeight: Float, ringRadius: Float, stageCenter: SIMD3<Float>) {
+        self.eyeHeight = eyeHeight
+        self.ringRadius = ringRadius
+        let distanceScale = ringRadius / 2.6
+        // Position the Fresnel Plasma Energy Core directly behind the levitating 3D vinyl stage.
+        self.coreCenter = SIMD3(stageCenter.x, stageCenter.y, stageCenter.z - 0.85 * distanceScale)
+        coreEntity.position = coreCenter
+        coreEntity.scale = SIMD3(repeating: distanceScale)
     }
 
-    /// Sync all visualizer layers to the current album's vivid RGB palette.
+    /// Sync all Metal shader colors & HDR particle sprites to the current album's vivid RGB palette.
     func setPalette(_ palette: [SIMD3<Float>]) {
         guard !palette.isEmpty else { return }
-        paletteHues = palette.map { rgb in
-            var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-            UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
-                .getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-            return Float(h)
-        }
+        let c0 = palette[0]
+        let c1 = palette.count > 1 ? palette[1] : c0
+        let c2 = palette.count > 2 ? palette[2] : c1
+        targetColors = [Self.boostVibrance(c0), Self.boostVibrance(c1), Self.boostVibrance(c2)]
+        atlasDirty = true
     }
 
-    // MARK: - Frame Update
+    private static func boostVibrance(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1)
+            .getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        let vivid = UIColor(hue: h, saturation: max(s, 0.72), brightness: max(b, 0.88), alpha: 1)
+        var r: CGFloat = 0, g: CGFloat = 0, bl: CGFloat = 0
+        vivid.getRed(&r, green: &g, blue: &bl, alpha: &a)
+        return SIMD3(Float(r), Float(g), Float(bl))
+    }
+
+    // MARK: - 90 Hz Frame Update (Zero CPU Particle Loops — 100% Metal GPU!)
 
     func update(deltaTime: Float, isPlaying: Bool, audio: AudioLevels? = nil) {
         let dt = min(deltaTime, 1.0 / 20.0)
         time += dt
 
+        if morphProgress < 1.0 {
+            morphProgress = min(1.0, morphProgress + dt / Self.morphDuration)
+        }
+
         let liveAudio = (audio?.isActive == true) ? audio : nil
+        var triggeredBeat = false
 
         if let liveAudio {
             if liveAudio.beatTriggered {
                 beatEnvelope = 1.0
-                pendingBeatRipple = true
+                triggeredBeat = true
             } else {
-                beatEnvelope = max(liveAudio.bass, beatEnvelope * exp(-7 * dt))
+                beatEnvelope = max(liveAudio.bass, beatEnvelope * exp(-7.0 * dt))
             }
         } else {
             if isPlaying {
                 beatClock += dt
                 if beatClock >= Self.beatInterval {
                     beatClock -= Self.beatInterval
-                    beatEnvelope = 1
-                    pendingBeatRipple = true
+                    beatEnvelope = 1.0
+                    triggeredBeat = true
                 }
             }
-            beatEnvelope *= exp(-6 * dt)
+            beatEnvelope *= exp(-6.0 * dt)
         }
 
-        updateSharedPaletteHues(dt: dt)
-
-        // Pace dynamic vertex buffer updates to 45 Hz for rock-solid 90 fps RealityKit pacing.
-        meshAccumulator += dt
-        guard meshAccumulator >= Self.meshUpdateInterval else { return }
-        let stepDt = meshAccumulator
-        meshAccumulator = 0
-
-        let bass = liveAudio?.bass ?? beatEnvelope
-        let mid = liveAudio?.mid ?? (isPlaying ? 0.5 + 0.3 * beatEnvelope : 0.15)
-        let high = liveAudio?.high ?? (isPlaying ? 0.4 + 0.3 * beatEnvelope : 0.1)
-
-        if auroraRoot.isEnabled {
-            writeAuroraVertices(isPlaying: isPlaying, mid: mid, high: high)
+        // Update radial shockwave ring on beat onset
+        if triggeredBeat {
+            shockwaveRadius = 0.48
+            shockwaveAlpha = 1.0
         }
-        if galaxyRoot.isEnabled {
-            updateGalaxy(dt: stepDt, isPlaying: isPlaying, bass: bass, high: high)
-        }
-        if rippleRoot.isEnabled {
-            let triggered = pendingBeatRipple
-            pendingBeatRipple = false
-            updateRipples(dt: stepDt, triggeredBeat: triggered)
+        if shockwaveAlpha > 0.005 {
+            shockwaveRadius += dt * 0.78
+            shockwaveAlpha = max(0, shockwaveAlpha - dt * 1.45)
         } else {
-            pendingBeatRipple = false
+            shockwaveAlpha = 0
         }
-    }
 
-    private func updateSharedPaletteHues(dt: Float) {
-        guard !paletteHues.isEmpty else { return }
-        for group in 0..<Self.colorGroups {
-            let target = paletteHues[group % paletteHues.count]
-            var delta = target - sharedHues[group]
-            if delta > 0.5 { delta -= 1 } else if delta < -0.5 { delta += 1 }
-            guard abs(delta) > 0.002 else { continue }
-            var hue = sharedHues[group] + delta * min(1, dt * 1.4)
-            hue -= hue.rounded(.down)
-            sharedHues[group] = hue
-
-            var appliedDelta = abs(hue - appliedSharedHues[group])
-            if appliedDelta > 0.5 { appliedDelta = 1 - appliedDelta }
-            if appliedDelta >= 0.012 {
-                appliedSharedHues[group] = hue
-                let aMat = Self.auroraMaterial(hue: hue)
-                for ribbon in auroraRibbons where ribbon.colorGroup == group {
-                    ribbon.entity.model?.materials = [aMat]
-                }
-                if group < galaxyEntities.count {
-                    galaxyEntities[group].model?.materials = [Self.shardMaterial(hue: hue)]
-                }
-                if group < ripples.count {
-                    ripples[group].entity.model?.materials = [Self.auroraMaterial(hue: hue, opacity: 0.55)]
-                }
+        // Smoothly ease palette colors toward the current album cover
+        let colorRate = min(1.0, dt * 1.6)
+        var maxDelta: Float = 0
+        for i in 0..<3 {
+            let diff = targetColors[i] - currentColors[i]
+            maxDelta = max(maxDelta, simd_length(diff))
+            currentColors[i] += diff * colorRate
+        }
+        if maxDelta > 0.006 {
+            atlasColorAccumulator += dt
+            if atlasColorAccumulator >= 0.05 {
+                atlasColorAccumulator = 0
+                atlasDirty = true
             }
         }
+
+        let bass = liveAudio?.bass ?? (isPlaying ? beatEnvelope * 0.85 : 0.12)
+        let mid = liveAudio?.mid ?? (isPlaying ? 0.42 + 0.35 * beatEnvelope : 0.14)
+        let high = liveAudio?.high ?? (isPlaying ? 0.36 + 0.34 * beatEnvelope : 0.10)
+
+        // Show Fresnel Core prominently in Edge, Supernova, and Mandala; hide gently in Ribbons
+        coreEntity.isEnabled = (mode != .ribbons || morphProgress < 0.85)
+
+        dispatchMetalFrame(isPlaying: isPlaying, bass: bass, mid: mid, high: high)
     }
 
-    // MARK: - Aurora Cathedral (Fast Analytical Harmonics)
-
-    private func writeAuroraVertices(isPlaying: Bool, mid: Float = 0.5, high: Float = 0.4) {
-        let energy: Float = isPlaying ? (0.72 + 0.85 * mid + 0.35 * high) : 0.35
-        let segs = Self.auroraSegments
-        let invSegs = (2.0 * Float.pi) / Float(segs)
-        let driftScale: Float = isPlaying ? (0.18 + 0.22 * high) : 0.08
-        for ribbon in auroraRibbons {
-            let phase = ribbon.phase
-            let angleShift = time * ribbon.speed * driftScale
-            let t1 = time * 0.48 + phase
-            let t2 = time * 0.76 - phase * 1.3
-            ribbon.mesh.withUnsafeMutableBytes(bufferIndex: 0) { raw in
-                let vertices = raw.bindMemory(to: Vertex.self)
-                for s in 0...segs {
-                    let baseAngle = Float(s) * invSegs
-                    let angle = baseAngle + angleShift
-                    let ca = cos(angle), sa = sin(angle)
-                    let wave1 = sin(baseAngle * 3.0 + t1) * 0.65 + cos(baseAngle * 5.0 - t2) * 0.35
-                    let wave2 = sin(baseAngle * 4.0 - t2) * 0.6 + cos(baseAngle * 7.0 + t1) * 0.4
-
-                    let r = ribbon.radius + wave1 * 0.72
-                    let bottomY = ribbon.baseY + wave1 * 0.40 * energy
-                    let topY = bottomY + ribbon.height * (0.72 + 0.55 * abs(wave2)) * energy
-                    let x = sa * r
-                    let z = -ca * r
-                    let inward = SIMD3<Float>(-sa, -0.25, ca)
-
-                    vertices[s * 2] = Vertex(position: SIMD3(x, bottomY, z), normal: inward)
-                    vertices[s * 2 + 1] = Vertex(position: SIMD3(x * 0.94, topY, z * 0.94), normal: inward)
-                }
-            }
+    private func dispatchMetalFrame(isPlaying: Bool, bass: Float, mid: Float, high: Float) {
+        // Backpressure protection: never pile up > 2 in-flight GPU command buffers.
+        let allowed = inFlightLock.withLock { count -> Bool in
+            if count >= Self.maxInFlightCommandBuffers { return false }
+            count += 1
+            return true
         }
-    }
-
-    // MARK: - Vortex Galaxy (Fast Orbital Harmonics)
-
-    private func updateGalaxy(dt: Float, isPlaying: Bool, bass: Float = 0.5, high: Float = 0.4) {
-        let rate: Float = isPlaying ? (0.55 + 1.55 * bass) : 0.20
-        let bloom: Float = isPlaying ? (0.90 + 0.55 * bass + 0.25 * high) : 0.85
-        for i in 0..<galaxyShards.count {
-            galaxyShards[i].theta += galaxyShards[i].speed * rate * dt
+        guard allowed else {
+            PerfMonitor.recordMetalBackpressureSkip()
+            return
         }
-        writeGalaxyVertices(pulse: bloom)
-    }
 
-    private func writeGalaxyVertices(pulse: Float) {
-        let tBob = time * 0.75
-        for (group, mesh) in galaxyMeshes.enumerated() {
-            mesh.withUnsafeMutableBytes(bufferIndex: 0) { raw in
-                let vertices = raw.bindMemory(to: Vertex.self)
-                var local = 0
-                var i = group
-                while i < galaxyShards.count {
-                    let shard = galaxyShards[i]
-                    let elev = shard.elev + sin(tBob + shard.bobPhase) * 0.08
-                    let r = shard.radius + cos(tBob * 0.6 + shard.bobPhase) * 0.25
-                    let ce = cos(elev)
-                    let center = SIMD3<Float>(
-                        ce * sin(shard.theta) * r,
-                        max(0.30, 1.45 + sin(elev) * r),
-                        -ce * cos(shard.theta) * r
-                    )
-                    let size = shard.size * pulse
-                    let base = local * Self.tetra.count
-                    for (k, corner) in Self.tetra.enumerated() {
-                        vertices[base + k] = Vertex(position: center + corner * size, normal: corner)
-                    }
-                    local += 1
-                    i += Self.colorGroups
-                }
-            }
+        let encodeStart = CACurrentMediaTime()
+        guard let commandBuffer = commandQueue.makeCommandBuffer(),
+              let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            inFlightLock.withLock { $0 = max(0, $0 - 1) }
+            return
         }
-    }
 
-    // MARK: - Floor Beat Ripples
+        var uniforms = EdgeUniforms(
+            timeData: SIMD4(time, 1.0 / 90.0, beatEnvelope, morphProgress),
+            audioData: SIMD4(bass, mid, high, isPlaying ? 1.0 : 0.0),
+            modeData: SIMD4(previousMode.shaderIndex, mode.shaderIndex, eyeHeight, ringRadius),
+            coreCenter: SIMD4(coreCenter.x, coreCenter.y, coreCenter.z, Float(Self.particleCount)),
+            color0: SIMD4(currentColors[0].x, currentColors[0].y, currentColors[0].z, shockwaveRadius),
+            color1: SIMD4(currentColors[1].x, currentColors[1].y, currentColors[1].z, shockwaveAlpha),
+            color2: SIMD4(currentColors[2].x, currentColors[2].y, currentColors[2].z, ringRadius / 2.6)
+        )
 
-    private func updateRipples(dt: Float, triggeredBeat: Bool) {
-        if triggeredBeat, !ripples.isEmpty {
-            ripples[nextRippleIndex].radius = 0.65
-            ripples[nextRippleIndex].active = true
-            ripples[nextRippleIndex].entity.isEnabled = true
-            nextRippleIndex = (nextRippleIndex + 1) % ripples.count
+        // Pass A: Refresh 4×1 HDR particle sprite atlas on GPU whenever album colors shift.
+        if atlasDirty {
+            atlasDirty = false
+            let atlasTex = atlasLowLevelTexture.replace(using: commandBuffer)
+            encoder.setComputePipelineState(atlasPipeline)
+            encoder.setTexture(atlasTex, index: 0)
+            encoder.setBytes(&uniforms, length: MemoryLayout<EdgeUniforms>.stride, index: 0)
+            let tg = MTLSize(width: 16, height: 16, depth: 1)
+            let grid = MTLSize(width: atlasTex.width, height: atlasTex.height, depth: 1)
+            encoder.dispatchThreads(grid, threadsPerThreadgroup: tg)
         }
-        let segs = Self.rippleSegments
-        let invSegs = (2.0 * Float.pi) / Float(segs)
-        for idx in 0..<ripples.count where ripples[idx].active {
-            ripples[idx].radius += dt * 3.2
-            let r = ripples[idx].radius
-            if r >= 5.5 {
-                ripples[idx].active = false
-                ripples[idx].entity.isEnabled = false
-                continue
-            }
-            let fade = max(0, 1 - (r - 0.65) / 4.85)
-            ripples[idx].entity.components.set(OpacityComponent(opacity: fade * fade * 0.65))
-            let innerR = max(0.1, r - 0.14)
-            ripples[idx].mesh.withUnsafeMutableBytes(bufferIndex: 0) { raw in
-                let vertices = raw.bindMemory(to: Vertex.self)
-                let up = SIMD3<Float>(0, 1, 0)
-                for s in 0...segs {
-                    let angle = Float(s) * invSegs
-                    let sa = sin(angle), ca = cos(angle)
-                    vertices[s * 2] = Vertex(position: SIMD3(sa * innerR, 0.015, -ca * innerR), normal: up)
-                    vertices[s * 2 + 1] = Vertex(position: SIMD3(sa * r, 0.015, -ca * r), normal: up)
-                }
-            }
+
+        // Pass B: Render 512×512 HDR Fresnel Plasma Energy Core live on GPU.
+        if coreEntity.isEnabled {
+            let coreTex = coreLowLevelTexture.replace(using: commandBuffer)
+            encoder.setComputePipelineState(corePipeline)
+            encoder.setTexture(coreTex, index: 0)
+            encoder.setBytes(&uniforms, length: MemoryLayout<EdgeUniforms>.stride, index: 0)
+            let tg = MTLSize(width: 16, height: 16, depth: 1)
+            let grid = MTLSize(width: coreTex.width, height: coreTex.height, depth: 1)
+            encoder.dispatchThreads(grid, threadsPerThreadgroup: tg)
         }
+
+        // Pass C: Update all 24,000 billboarded HDR particles straight into RealityKit's LowLevelMesh!
+        let vertexBuffer = particleMesh.replace(bufferIndex: 0, using: commandBuffer)
+        encoder.setComputePipelineState(particlePipeline)
+        encoder.setBuffer(seedBuffer, offset: 0, index: 0)
+        encoder.setBuffer(vertexBuffer, offset: 0, index: 1)
+        encoder.setBytes(&uniforms, length: MemoryLayout<EdgeUniforms>.stride, index: 2)
+        let tgWidth = min(particlePipeline.maxTotalThreadsPerThreadgroup, 256)
+        encoder.dispatchThreads(
+            MTLSize(width: Self.particleCount, height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: tgWidth, height: 1, depth: 1)
+        )
+
+        encoder.endEncoding()
+
+        let lockRef = inFlightLock
+        commandBuffer.addCompletedHandler { cb in
+            lockRef.withLock { $0 = max(0, $0 - 1) }
+            let gpuSec = cb.gpuEndTime - cb.gpuStartTime
+            PerfMonitor.recordMetalGPU(seconds: gpuSec)
+        }
+        commandBuffer.commit()
+
+        let encodeElapsed = CACurrentMediaTime() - encodeStart
+        PerfMonitor.recordMetalEncode(
+            deviceName: device.name,
+            modeName: mode.label,
+            particles: Self.particleCount,
+            triangles: Self.particleCount * 2 + (coreEntity.isEnabled ? 2 : 0),
+            encodeSeconds: encodeElapsed
+        )
     }
 
-    // MARK: - Materials & LowLevelMesh Builders
+    // MARK: - LowLevelMesh Builder (1 Single Draw Call for 24,000 Particle Quads)
 
-    private static func shardMaterial(hue: Float) -> UnlitMaterial {
-        var material = UnlitMaterial(color: UIColor(hue: CGFloat(hue), saturation: 0.85, brightness: 1, alpha: 1))
-        material.blending = .transparent(opacity: 0.92)
-        return material
-    }
-
-    private static func auroraMaterial(hue: Float, opacity: Float = 0.36) -> UnlitMaterial {
-        var material = UnlitMaterial(color: UIColor(hue: CGFloat(hue), saturation: 0.80, brightness: 1, alpha: 1))
-        material.blending = .transparent(opacity: .init(scale: opacity))
-        material.faceCulling = .none
-        return material
-    }
-
-    private static func makeTetraMesh(particleCount: Int, bounds: BoundingBox) throws -> LowLevelMesh {
+    private static func makeParticleQuadMesh(particleCount: Int) throws -> LowLevelMesh {
         var descriptor = LowLevelMesh.Descriptor()
         descriptor.vertexAttributes = [
-            .init(semantic: .position, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.position)!),
-            .init(semantic: .normal, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.normal)!)
+            .init(semantic: .position, format: .float3, offset: 0),
+            .init(semantic: .uv0, format: .float2, offset: 12)
         ]
-        descriptor.vertexLayouts = [.init(bufferIndex: 0, bufferStride: MemoryLayout<Vertex>.stride)]
-        descriptor.vertexCapacity = particleCount * tetra.count
-        descriptor.indexCapacity = particleCount * tetraIndices.count
+        descriptor.vertexLayouts = [.init(bufferIndex: 0, bufferStride: MemoryLayout<ParticleVertex>.stride)]
+        descriptor.vertexCapacity = particleCount * 4
+        descriptor.indexCapacity = particleCount * 6
         descriptor.indexType = .uint32
 
         let mesh = try LowLevelMesh(descriptor: descriptor)
         mesh.withUnsafeMutableIndices { raw in
             let indices = raw.bindMemory(to: UInt32.self)
-            for particle in 0..<particleCount {
-                let vertexBase = UInt32(particle * tetra.count)
-                let indexBase = particle * tetraIndices.count
-                for (k, index) in tetraIndices.enumerated() {
-                    indices[indexBase + k] = vertexBase + index
-                }
-            }
-        }
-        mesh.parts.replaceAll([
-            LowLevelMesh.Part(indexCount: particleCount * tetraIndices.count, topology: .triangle, bounds: bounds)
-        ])
-        return mesh
-    }
-
-    private static func makeStripMesh(segments: Int, bounds: BoundingBox) throws -> LowLevelMesh {
-        let vertexCount = (segments + 1) * 2
-        let indexCount = segments * 6
-        var descriptor = LowLevelMesh.Descriptor()
-        descriptor.vertexAttributes = [
-            .init(semantic: .position, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.position)!),
-            .init(semantic: .normal, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.normal)!)
-        ]
-        descriptor.vertexLayouts = [.init(bufferIndex: 0, bufferStride: MemoryLayout<Vertex>.stride)]
-        descriptor.vertexCapacity = vertexCount
-        descriptor.indexCapacity = indexCount
-        descriptor.indexType = .uint32
-
-        let mesh = try LowLevelMesh(descriptor: descriptor)
-        mesh.withUnsafeMutableIndices { raw in
-            let indices = raw.bindMemory(to: UInt32.self)
-            for s in 0..<segments {
-                let v = UInt32(s * 2)
-                let i = s * 6
-                indices[i] = v
+            for p in 0..<particleCount {
+                let v = UInt32(p * 4)
+                let i = p * 6
+                indices[i + 0] = v + 0
                 indices[i + 1] = v + 1
                 indices[i + 2] = v + 2
-                indices[i + 3] = v + 1
-                indices[i + 4] = v + 3
-                indices[i + 5] = v + 2
+                indices[i + 3] = v + 0
+                indices[i + 4] = v + 2
+                indices[i + 5] = v + 3
             }
         }
+        let bounds = BoundingBox(min: SIMD3(-14, -4, -18), max: SIMD3(14, 14, 14))
         mesh.parts.replaceAll([
-            LowLevelMesh.Part(indexCount: indexCount, topology: .triangle, bounds: bounds)
+            LowLevelMesh.Part(indexCount: particleCount * 6, topology: .triangle, bounds: bounds)
         ])
         return mesh
     }
